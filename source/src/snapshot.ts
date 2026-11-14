@@ -91,13 +91,14 @@ function queries(p: ReturnType<typeof profileFor>): Record<Kind, string> {
 }
 
 /** Reads the snapshot over a read-only session. Catalog metadata only; function and view bodies are kept as hashes. */
-export async function takeSnapshot(connectionString: string, opts: { provider?: ProviderId; allowPrivilegedRole?: boolean } = {}): Promise<Snapshot> {
+export async function takeSnapshot(connectionString: string, opts: { provider?: ProviderId; allowPrivilegedRole?: boolean; checkRole?: (role: ReturnType<typeof roleInfo>) => void | Promise<void> } = {}): Promise<Snapshot> {
   const { db } = await openReadOnlySession(connectionString);
   const q = async (sql: string) => (await db.query(`${TAG} ${sql}`)).rows as Record<string, any>[];
   try {
     const provider = opts.provider ?? providerIdFromUrl(connectionString);
     const p = profileFor(provider);
-    requireMonitoringRole(roleInfo((await q(roleSql(p)))[0]), opts.allowPrivilegedRole);
+    const role = roleInfo((await q(roleSql(p)))[0]);
+    if (opts.checkRole) await opts.checkRole(role); else requireMonitoringRole(role, opts.allowPrivilegedRole);
     const [srv] = await q(`select current_setting('server_version_num')::int as n, version() as v, current_database() as db, pg_encoding_to_char(encoding) as enc, datcollate as collate, datctype as ctype from pg_database where datname = current_database()`);
     const objects = {} as Snapshot["objects"];
     const qs = queries(p);

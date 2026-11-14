@@ -26,14 +26,15 @@ export const windowMetaSql = (schema?: string) => `select clock_timestamp() as a
 export const WORKLOAD_SQL = workloadSql();
 export const WINDOW_META_SQL = windowMetaSql();
 
-export async function observe(connection: string, opts: { seconds?: number; label?: string; representative?: boolean; provider?: ProviderId; allowPrivilegedRole?: boolean; progress?: (remaining: number) => void; signal?: AbortSignal } = {}): Promise<WorkloadWindow> {
+export async function observe(connection: string, opts: { seconds?: number; label?: string; representative?: boolean; provider?: ProviderId; allowPrivilegedRole?: boolean; checkRole?: (role: ReturnType<typeof roleInfo>) => void | Promise<void>; progress?: (remaining: number) => void; signal?: AbortSignal } = {}): Promise<WorkloadWindow> {
   const seconds = opts.seconds ?? 300;
   if (!Number.isInteger(seconds) || seconds < 10 || seconds > 3600) throw new Error('Observation must last 10–3600 seconds.');
   const { db } = await openReadOnlySession(connection);
   try {
     const provider = opts.provider ?? providerIdFromUrl(connection);
     const q = async (sql: string) => (await db.query(`${TAG} ${sql}`)).rows;
-    requireMonitoringRole(roleInfo((await q(roleSql(profileFor(provider))))[0]), opts.allowPrivilegedRole);
+    const role = roleInfo((await q(roleSql(profileFor(provider))))[0]);
+    if (opts.checkRole) await opts.checkRole(role); else requireMonitoringRole(role, opts.allowPrivilegedRole);
     const [{ version }] = await q("select current_setting('server_version_num')::int as version");
     if (version < 140000) throw new Error('Observation needs PostgreSQL 14+ and pg_stat_statements 1.9+ with reset tracking.');
     const schema = (await q("select n.nspname::text as nspname from pg_extension e join pg_namespace n on n.oid = e.extnamespace where e.extname = 'pg_stat_statements'"))[0]?.nspname as string | undefined;

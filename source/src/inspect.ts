@@ -1,6 +1,6 @@
 import type { Ctx } from "./types.js";
 import type { Column, ColKind, Dataset, Vital } from "./sections.js";
-import { type Def, C, NUMERIC, us, ut, inDb, pgss, setting, safeValue, maskSql, isConnectionLost, SETTING_COLS } from "./dsutil.js";
+import { type Def, C, NUMERIC, us, ut, inDb, pgss, setting, safeValue, maskSql, isConnectionLost, SETTING_COLS , ua, mg } from "./dsutil.js";
 import { MORE } from "./inspect_more.js";
 import { CAP } from "./inspect_cap.js";
 import { OPS } from "./inspect_ops.js";
@@ -47,29 +47,29 @@ export const DEFS: Def[] = [
 
   // ───────── Tables
   { id: "t_size", section: "tables", title: "Largest tables", source: "pg_stat_user_tables", limit: 50,
-    description: "Total size split into heap, indexes and TOAST, with live/dead rows and scan counts.",
-    columns: [C("table", "Table", "mono"), C("total_bytes", "Total", "bytes"), C("heap_bytes", "Heap", "bytes"), C("index_bytes", "Indexes", "bytes"), C("toast_bytes", "TOAST", "bytes"), C("live_rows", "Live rows", "int"), C("dead_rows", "Dead rows", "int"), C("seq_scan", "Seq scans", "int"), C("idx_scan", "Index scans", "int")],
-    sql: (c) => `select st.schemaname || '.' || st.relname as "table", pg_total_relation_size(st.relid) as total_bytes, pg_relation_size(st.relid) as heap_bytes,
+    description: "Total size split into heap, indexes and TOAST, with live/dead rows and scan counts. Tables that belong to the hosting provider (Supabase auth and storage, for example) are listed too, marked as the provider's, after your own.",
+    columns: [C("table", "Table", "mono"), C("total_bytes", "Total", "bytes"), C("heap_bytes", "Heap", "bytes"), C("index_bytes", "Indexes", "bytes"), C("toast_bytes", "TOAST", "bytes"), C("live_rows", "Live rows", "int"), C("dead_rows", "Dead rows", "int"), C("seq_scan", "Seq scans", "int"), C("idx_scan", "Index scans", "int"), C("managed", "Provider's table", "bool")],
+    sql: (c) => `select st.schemaname || '.' || st.relname as "table", ${mg(c, "st.schemaname")} as managed, pg_total_relation_size(st.relid) as total_bytes, pg_relation_size(st.relid) as heap_bytes,
       pg_indexes_size(st.relid) as index_bytes, greatest(pg_table_size(st.relid) - pg_relation_size(st.relid), 0) as toast_bytes,
       st.n_live_tup as live_rows, st.n_dead_tup as dead_rows, st.seq_scan, coalesce(st.idx_scan, 0) as idx_scan
-      from pg_stat_user_tables st where ${ut(c, "st.schemaname", "st.relname")} order by total_bytes desc limit 50` },
+      from pg_stat_user_tables st where ${ua(c, "st.schemaname")} order by managed, total_bytes desc limit 50` },
   { id: "t_seq", section: "tables", title: "Sequential-scan heavy tables", source: "pg_stat_user_tables", limit: 25,
     description: "Tables read mostly by full scans. On large tables this is a common source of CPU and I/O load.",
-    columns: [C("table", "Table", "mono"), C("seq_scan", "Seq scans", "int"), C("seq_tup_read", "Rows read by seq scans", "int"), C("rows_per_scan", "Rows/scan", "int"), C("idx_scan", "Index scans", "int"), C("live_rows", "Live rows", "int")],
-    sql: (c) => `select schemaname || '.' || relname as "table", seq_scan, seq_tup_read, (seq_tup_read / nullif(seq_scan, 0)) as rows_per_scan, coalesce(idx_scan, 0) as idx_scan, n_live_tup as live_rows
-      from pg_stat_user_tables where seq_scan > 0 and ${us(c, "schemaname")} order by seq_tup_read desc limit 25` },
+    columns: [C("table", "Table", "mono"), C("seq_scan", "Seq scans", "int"), C("seq_tup_read", "Rows read by seq scans", "int"), C("rows_per_scan", "Rows/scan", "int"), C("idx_scan", "Index scans", "int"), C("live_rows", "Live rows", "int"), C("managed", "Provider's table", "bool")],
+    sql: (c) => `select schemaname || '.' || relname as "table", ${mg(c, "schemaname")} as managed, seq_scan, seq_tup_read, (seq_tup_read / nullif(seq_scan, 0)) as rows_per_scan, coalesce(idx_scan, 0) as idx_scan, n_live_tup as live_rows
+      from pg_stat_user_tables where seq_scan > 0 and ${ua(c, "schemaname")} order by seq_tup_read desc limit 25` },
   { id: "t_churn", section: "tables", title: "Write churn", source: "pg_stat_user_tables", limit: 25,
     description: "Inserts, updates and deletes since the stats reset. A low HOT-update ratio means updates touch indexed columns and generate extra index and WAL work.",
-    columns: [C("table", "Table", "mono"), C("writes", "Total writes", "int"), C("inserts", "Inserts", "int"), C("updates", "Updates", "int"), C("deletes", "Deletes", "int"), C("hot_pct", "HOT updates", "pct"), C("dead_rows", "Dead rows", "int")],
-    sql: (c) => `select schemaname || '.' || relname as "table", (n_tup_ins + n_tup_upd + n_tup_del) as writes, n_tup_ins as inserts, n_tup_upd as updates, n_tup_del as deletes,
+    columns: [C("table", "Table", "mono"), C("writes", "Total writes", "int"), C("inserts", "Inserts", "int"), C("updates", "Updates", "int"), C("deletes", "Deletes", "int"), C("hot_pct", "HOT updates", "pct"), C("dead_rows", "Dead rows", "int"), C("managed", "Provider's table", "bool")],
+    sql: (c) => `select schemaname || '.' || relname as "table", ${mg(c, "schemaname")} as managed, (n_tup_ins + n_tup_upd + n_tup_del) as writes, n_tup_ins as inserts, n_tup_upd as updates, n_tup_del as deletes,
       round(100.0 * n_tup_hot_upd / nullif(n_tup_upd, 0), 1) as hot_pct, n_dead_tup as dead_rows
-      from pg_stat_user_tables where (n_tup_ins + n_tup_upd + n_tup_del) > 0 and ${ut(c, "schemaname", "relname")} order by writes desc limit 25` },
+      from pg_stat_user_tables where (n_tup_ins + n_tup_upd + n_tup_del) > 0 and ${ua(c, "schemaname")} order by writes desc limit 25` },
   { id: "t_cache", section: "tables", title: "Table cache hit rate", source: "pg_statio_user_tables", limit: 25,
     description: "Heap reads served from memory versus disk. Low ratios on busy tables suggest memory pressure or scans.",
-    columns: [C("table", "Table", "mono"), C("hit_pct", "Cache hit", "pct"), C("disk_reads", "Disk reads", "int"), C("cache_hits", "Cache hits", "int"), C("idx_hit_pct", "Index cache hit", "pct")],
-    sql: (c) => `select schemaname || '.' || relname as "table", round(100.0 * heap_blks_hit / nullif(heap_blks_hit + heap_blks_read, 0), 1) as hit_pct,
+    columns: [C("table", "Table", "mono"), C("hit_pct", "Cache hit", "pct"), C("disk_reads", "Disk reads", "int"), C("cache_hits", "Cache hits", "int"), C("idx_hit_pct", "Index cache hit", "pct"), C("managed", "Provider's table", "bool")],
+    sql: (c) => `select schemaname || '.' || relname as "table", ${mg(c, "schemaname")} as managed, round(100.0 * heap_blks_hit / nullif(heap_blks_hit + heap_blks_read, 0), 1) as hit_pct,
       heap_blks_read as disk_reads, heap_blks_hit as cache_hits, round(100.0 * idx_blks_hit / nullif(idx_blks_hit + idx_blks_read, 0), 1) as idx_hit_pct
-      from pg_statio_user_tables where heap_blks_read + heap_blks_hit > 1000 and ${us(c, "schemaname")} order by heap_blks_read desc limit 25` },
+      from pg_statio_user_tables where heap_blks_read + heap_blks_hit > 1000 and ${ua(c, "schemaname")} order by heap_blks_read desc limit 25` },
   { id: "t_nopk", section: "tables", title: "Tables without a primary key", source: "pg_class, pg_index", limit: 30,
     description: "No primary key breaks logical replication of updates/deletes and makes row addressing and de-duplication hard.",
     columns: [C("table", "Table", "mono"), C("est_rows", "Est. rows", "int"), C("bytes", "Size", "bytes")],
@@ -86,12 +86,12 @@ export const DEFS: Def[] = [
       i.indisunique as "unique", i.indisprimary as pk, pg_get_indexdef(s.indexrelid) as definition
       from pg_stat_user_indexes s join pg_index i on i.indexrelid = s.indexrelid where ${us(c, "s.schemaname")} order by bytes desc limit 50` },
   { id: "i_unused", section: "indexes", title: "Unused indexes", source: "pg_stat_user_indexes", limit: 30,
-    description: "Never scanned since the stats reset (and not enforcing uniqueness). Each one still costs work on every write.",
+    description: "Never scanned since the stats reset (and not enforcing a primary key, unique or exclusion constraint). Each one still costs work on every write.",
     columns: [C("table", "Table", "mono"), C("index", "Index", "mono"), C("bytes", "Size", "bytes"), C("table_writes", "Table writes", "int"), C("definition", "Definition", "mono")],
     sql: (c) => `select s.schemaname || '.' || s.relname as "table", s.indexrelname as "index", pg_relation_size(s.indexrelid) as bytes,
       (t.n_tup_ins + t.n_tup_upd + t.n_tup_del) as table_writes, pg_get_indexdef(s.indexrelid) as definition
       from pg_stat_user_indexes s join pg_index i on i.indexrelid = s.indexrelid join pg_stat_user_tables t on t.relid = s.relid
-      where s.idx_scan = 0 and not i.indisunique and not i.indisprimary and ${us(c, "s.schemaname")} order by bytes desc limit 30` },
+      where s.idx_scan = 0 and not i.indisunique and not i.indisprimary and not i.indisexclusion and ${us(c, "s.schemaname")} order by bytes desc limit 30` },
   { id: "i_dup", section: "indexes", title: "Duplicate indexes", source: "pg_index", limit: 25,
     description: "Two or more indexes on the same table that are interchangeable: same columns, key and included columns, operator classes, collations, sort options, predicate, expressions, access method and uniqueness. All but one can usually be dropped.",
     columns: [C("table", "Table", "mono"), C("indexes", "Indexes", "mono"), C("copies", "Copies", "int"), C("bytes", "Total size", "bytes")],
@@ -110,11 +110,11 @@ export const DEFS: Def[] = [
                         and (string_to_array(i.indkey::text, ' ')::int2[])[1:array_length(k.conkey, 1)] @> k.conkey)
       order by t.reltuples desc limit 30` },
   { id: "i_invalid", section: "indexes", title: "Invalid indexes", source: "pg_index", limit: 20,
-    description: "Left behind by a failed CREATE INDEX CONCURRENTLY. They cost writes and are never used.",
+    description: "Left behind by a failed CREATE INDEX CONCURRENTLY (a build still running is not listed). They cost writes and are never used.",
     columns: [C("table", "Table", "mono"), C("index", "Index", "mono"), C("bytes", "Size", "bytes")],
     sql: (c) => `select n.nspname || '.' || t.relname as "table", ic.relname as "index", pg_relation_size(i.indexrelid) as bytes
       from pg_index i join pg_class ic on ic.oid = i.indexrelid join pg_class t on t.oid = i.indrelid join pg_namespace n on n.oid = t.relnamespace
-      where not i.indisvalid and ${us(c, "n.nspname")} limit 20` },
+      where not i.indisvalid and ${us(c, "n.nspname")}${c.version >= 120000 ? " and not exists (select 1 from pg_stat_progress_create_index p where p.index_relid = i.indexrelid)" : ""} limit 20` },
 
   // ───────── Blocked transactions
   { id: "b_blocked", section: "blocking", title: "Blocked queries", source: "pg_stat_activity, pg_blocking_pids()", limit: 25,
@@ -188,9 +188,9 @@ export const DEFS: Def[] = [
   // ───────── Replication & WAL
   { id: "r_slots", section: "replication", title: "Replication slots", source: "pg_replication_slots", limit: 20,
     description: "An inactive slot forces Postgres to keep WAL it hasn't delivered, which can fill the disk.",
-    columns: [C("slot", "Slot", "mono"), C("type", "Type"), C("active", "Active", "bool"), C("status", "WAL status"), C("retained_bytes", "WAL retained", "bytes", { warn: 1_073_741_824, bad: 5_368_709_120 }), C("plugin", "Plugin", "mono")],
+    columns: [C("slot", "Slot", "mono"), C("type", "Type"), C("active", "Active", "bool"), C("status", "WAL status"), C("retained_bytes", "WAL retained", "bytes", { warn: 1_073_741_824, bad: 5_368_709_120 }), C("plugin", "Plugin", "mono"), C("inactive_since", "Inactive since", "ts"), C("invalidated", "Invalidated because")],
     sql: (c) => `select slot_name::text as slot, slot_type as type, active, ${c.version >= 130000 ? "wal_status" : "null::text"} as status,
-      pg_wal_lsn_diff(case when pg_is_in_recovery() then pg_last_wal_replay_lsn() else pg_current_wal_lsn() end, restart_lsn)::bigint as retained_bytes, coalesce(plugin::text, '') as plugin
+      pg_wal_lsn_diff(case when pg_is_in_recovery() then pg_last_wal_replay_lsn() else pg_current_wal_lsn() end, restart_lsn)::bigint as retained_bytes, coalesce(plugin::text, '') as plugin, ${c.version >= 170000 ? "inactive_since" : "null::timestamptz"} as inactive_since, ${c.version >= 170000 ? "invalidation_reason::text" : "null::text"} as invalidated
       from pg_replication_slots order by retained_bytes desc nulls last limit 20` },
   { id: "r_standby", section: "replication", title: "Standby lag", source: "pg_stat_replication", limit: 20,
     description: "Connected replicas and how far behind the primary each is.",
@@ -218,7 +218,7 @@ export const DEFS: Def[] = [
       : `select checkpoints_timed as timed, checkpoints_req as requested, checkpoint_write_time as write_ms, checkpoint_sync_time as sync_ms, buffers_checkpoint as buffers from pg_stat_bgwriter` },
   { id: "r_settings", section: "replication", title: "WAL and replication settings", source: "pg_settings", limit: 20,
     description: "Settings that control WAL size, retention, archiving and replication capacity.", columns: SETTING_COLS,
-    sql: () => setting(["wal_level", "max_wal_size", "min_wal_size", "wal_keep_size", "max_slot_wal_keep_size", "wal_compression", "archive_mode", "archive_timeout", "checkpoint_timeout", "checkpoint_completion_target", "max_wal_senders", "max_replication_slots", "synchronous_commit"]) },
+    sql: () => setting(["wal_level", "max_wal_size", "min_wal_size", "wal_keep_size", "max_slot_wal_keep_size", "wal_compression", "archive_mode", "archive_timeout", "checkpoint_timeout", "checkpoint_completion_target", "max_wal_senders", "max_replication_slots", "synchronous_commit", "track_wal_io_timing", "max_logical_replication_workers"]) },
   { id: "r_pubs", section: "replication", title: "Publications", source: "pg_publication", limit: 20,
     description: "Logical replication publications and what they publish.",
     columns: [C("name", "Publication", "mono"), C("all_tables", "All tables", "bool"), C("tables", "Tables", "int"), C("ins", "Insert", "bool"), C("upd", "Update", "bool"), C("del", "Delete", "bool"), C("trunc", "Truncate", "bool")],
@@ -228,10 +228,10 @@ export const DEFS: Def[] = [
   // ───────── Vacuum & bloat
   { id: "v_dead", section: "vacuum", title: "Dead tuples and vacuum history", source: "pg_stat_user_tables", limit: 30,
     description: "Tables carrying dead rows, and when they were last vacuumed and analyzed.",
-    columns: [C("table", "Table", "mono"), C("dead_rows", "Dead rows", "int"), C("dead_pct", "Dead %", "pct", { warn: 10, bad: 30 }), C("live_rows", "Live rows", "int"), C("last_vacuum", "Last vacuum", "ts"), C("last_autovacuum", "Last autovacuum", "ts"), C("last_autoanalyze", "Last autoanalyze", "ts"), C("autovacuums", "Autovacuums", "int")],
-    sql: (c) => `select schemaname || '.' || relname as "table", n_dead_tup as dead_rows, round(100.0 * n_dead_tup / nullif(n_live_tup + n_dead_tup, 0), 1) as dead_pct, n_live_tup as live_rows,
+    columns: [C("table", "Table", "mono"), C("dead_rows", "Dead rows", "int"), C("dead_pct", "Dead %", "pct", { warn: 10, bad: 30 }), C("live_rows", "Live rows", "int"), C("last_vacuum", "Last vacuum", "ts"), C("last_autovacuum", "Last autovacuum", "ts"), C("last_autoanalyze", "Last autoanalyze", "ts"), C("autovacuums", "Autovacuums", "int"), C("managed", "Provider's table", "bool")],
+    sql: (c) => `select schemaname || '.' || relname as "table", ${mg(c, "schemaname")} as managed, n_dead_tup as dead_rows, round(100.0 * n_dead_tup / nullif(n_live_tup + n_dead_tup, 0), 1) as dead_pct, n_live_tup as live_rows,
       last_vacuum, last_autovacuum, last_autoanalyze, autovacuum_count as autovacuums
-      from pg_stat_user_tables where n_dead_tup > 0 and ${ut(c, "schemaname", "relname")} order by n_dead_tup desc limit 30` },
+      from pg_stat_user_tables where n_dead_tup > 0 and ${ua(c, "schemaname")} order by n_dead_tup desc limit 30` },
   { id: "v_age", section: "vacuum", title: "Transaction ID age by table", source: "pg_class", limit: 25,
     description: "How far each table is from a forced anti-wraparound vacuum (autovacuum_freeze_max_age). Tables near 100% get emergency vacuums.",
     columns: [C("table", "Table", "mono"), C("xid_age", "XID age", "int"), C("pct", "% of freeze limit", "pct", { warn: 70, bad: 95 }), C("mxid_age", "MultiXact age", "int"), C("bytes", "Size", "bytes")],
@@ -264,9 +264,9 @@ export const DEFS: Def[] = [
   // ───────── Logs & activity
   { id: "l_db", section: "logs", title: "Database-reported errors and activity", source: "pg_stat_database", layout: "kv", limit: 1,
     description: "Counters the database keeps since the last stats reset.",
-    columns: [C("commits", "Commits", "int"), C("rollbacks", "Rollbacks", "int"), C("rollback_pct", "Rollback rate", "pct", { warn: 5, bad: 20 }), C("deadlocks", "Deadlocks", "int", { warn: 1, bad: 10 }), C("conflicts", "Recovery conflicts", "int"), C("temp_files", "Temp files", "int"), C("temp_bytes", "Temp bytes", "bytes"), C("checksum_failures", "Checksum failures", "int", { bad: 1 }), C("stats_reset", "Since", "ts"), C("next_xid", "Transaction counter", "int")],
+    columns: [C("commits", "Commits", "int"), C("rollbacks", "Rollbacks", "int"), C("rollback_pct", "Rollback rate", "pct", { warn: 5, bad: 20 }), C("deadlocks", "Deadlocks", "int", { warn: 1, bad: 10 }), C("conflicts", "Recovery conflicts", "int"), C("temp_files", "Temp files", "int"), C("temp_bytes", "Temp bytes", "bytes"), C("checksum_failures", "Checksum failures", "int", { bad: 1 }), C("sessions", "Sessions", "int"), C("sessions_abandoned", "Client vanished", "int"), C("sessions_fatal", "Ended by error", "int"), C("sessions_killed", "Killed by an operator", "int"), C("stats_reset", "Since", "ts"), C("next_xid", "Transaction counter", "int")],
     sql: (c) => `select xact_commit as commits, xact_rollback as rollbacks, round(100.0 * xact_rollback / nullif(xact_commit + xact_rollback, 0), 2) as rollback_pct, deadlocks, conflicts, temp_files, temp_bytes,
-      coalesce(checksum_failures, 0) as checksum_failures, stats_reset, ${c.version >= 130000 ? "pg_snapshot_xmax(pg_current_snapshot())::text::bigint" : "txid_snapshot_xmax(txid_current_snapshot())::bigint"} as next_xid
+      coalesce(checksum_failures, 0) as checksum_failures, ${c.version >= 140000 ? "sessions" : "null::bigint"} as sessions, ${c.version >= 140000 ? "sessions_abandoned" : "null::bigint"} as sessions_abandoned, ${c.version >= 140000 ? "sessions_fatal" : "null::bigint"} as sessions_fatal, ${c.version >= 140000 ? "sessions_killed" : "null::bigint"} as sessions_killed, stats_reset, ${c.version >= 130000 ? "pg_snapshot_xmax(pg_current_snapshot())::text::bigint" : "txid_snapshot_xmax(txid_current_snapshot())::bigint"} as next_xid
       from pg_stat_database where datname = current_database()` },
   { id: "l_settings", section: "logs", title: "Logging configuration", source: "pg_settings", limit: 20,
     description: "What the server writes to its logs. Without slow-query and lock-wait logging, incidents leave little evidence.", columns: SETTING_COLS,

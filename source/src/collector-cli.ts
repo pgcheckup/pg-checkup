@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { readFileSync, writeFileSync, statSync, mkdirSync, existsSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { spawnSync } from 'node:child_process';
@@ -20,6 +22,7 @@ import { buildProgram, normalizeArgv, terminalText, UsageError as OptionError, t
 import { CommanderError } from 'commander';
 import { observe, parseWindow, compareWorkloads, workloadText, WINDOW_FORMAT, WORKLOAD_SQL, WINDOW_META_SQL } from './workload.js';
 import type { ProviderId } from './provider.js';
+import { runLive, renderLive } from './live.js';
 import { githubWorkflow, githubSummaryWorkflow, crontabLine, SCHEDULE_NOTES, type Every } from './schedule.js';
 
 // Commander prints help and usage errors itself; a usage error exits 2, help and --version exit 0.
@@ -74,7 +77,16 @@ async function localHints(): Promise<string> {
 }
 const stamp = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '-' + randomBytes(2).toString('hex');
 function save(value: unknown, prefix: string, password = '') {
-  const file = opt('out') ?? `${prefix}-${stamp()}.json`;
+  // Default location is ~/Downloads/checkup; --out overrides it.
+  let file: string = opt('out') as string;
+  if (!file) {
+    const name = `${prefix}-${stamp()}.json`;
+    try {
+      const dir = join(homedir(), 'Downloads', 'checkup');
+      mkdirSync(dir, { recursive: true });
+      file = join(dir, name);
+    } catch { file = name; } // read-only or missing home (containers, CI): keep the old current-directory default
+  }
   const text = json(value);
   // Refuse to write a file that carries the credential: the password next to a user name in a URL, raw or encoded.
   const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -119,8 +131,19 @@ async function connection() {
   return { url: full, database: r.database, password: decodeURIComponent(new URL(full).password) };
 }
 const provider = opt('provider') as ProviderId | undefined;
-const allowPrivilegedRole = flag('allow-privileged-role');
-const snapshotOptionsFor = (url: string) => ({ provider, allowPrivilegedRole: allowPrivilegedRole || isLocalHost(url) });
+// A login that can read tables only warns, unless --require-reader-role asks for the old refusal. --allow-privileged-role is kept as a no-op.
+const requireReaderRole = flag('require-reader-role');
+/** One rule for every command that logs in: refuse only with --require-reader-role on a remote database, otherwise warn. */
+const roleGate = (local: boolean) => (r: Parameters<typeof requireMonitoringRole>[0]) => {
+  if (requireReaderRole && !local) return requireMonitoringRole(r);
+  const problems = roleProblems(r);
+  if (!problems.length) return;
+  if (local) { say(`${r.role} can read tables. Accepted because the database is on this machine; a remote database should use a read-only login (pg-checkup role).`); return; }
+  say(`${ink(33, '!')} Warning: this login has more access than a checkup needs. Continuing as asked; the checkup itself only reads statistics views.`);
+  for (const p of problems.slice(0, 4)) say(`    - ${p}`);
+  say(`  A read-only login limits what a leaked connection string can do: run pg-checkup role for the SQL. To refuse such logins, add --require-reader-role.`);
+};
+const snapshotOptionsFor = (url: string) => ({ provider, allowPrivilegedRole: !requireReaderRole || isLocalHost(url), checkRole: roleGate(isLocalHost(url)) });
 
 // On a terminal: a dot in the severity's colour, the same marks as the web report. Piped: plain glyphs.
 const SEV_MARK: Record<Severity, string> = color ? { critical: ink(31, '●'), warning: ink(33, '●'), info: ink(34, '●') } : { critical: '✗', warning: '!', info: '·' };
@@ -214,7 +237,7 @@ function strictFails(b: Bundle): boolean {
   for (const d of broken) say(`  - ${d.title ?? d.id}: ${firstSentence(d.error!)}`);
   return true;
 }
-const markdown = (r: RunResult, b: Bundle) => toMarkdown(r.findings, r.datasets, { version: r.serverVersion, provider: r.provider, scannedAt: b.collectedAt, checks: r.checks });
+const markdown = (r: RunResult, b: Bundle) => toMarkdown(r.findings, r.datasets, { version: r.serverVersion, provider: r.provider, scannedAt: b.collectedAt, checks: r.checks, brief: flag('brief') });
 const withAnalysis = (b: Bundle, r: RunResult) => ({ ...b, findings: r.findings, checks: r.checks, skipped: r.skipped });
 const firstSentence = (s: string) => (s.match(/^[^.:]*[.:]?/)?.[0] ?? s).replace(/[.:]$/, '').trim();
 const quote = (f: string) => /[^\w./-]/.test(f) ? JSON.stringify(f) : f;
@@ -275,21 +298,17 @@ async function scan() {
   const t0 = Date.now();
   let tls = false, verified = false;
   const b = await collect(c.url, {
-    provider, queryText: flag('include-query-text') ? 'masked' : 'removed',
-    checkRole: (r) => {
-      if (allowPrivilegedRole) return;
-      if (!local) return requireMonitoringRole(r);
-      if (roleProblems(r).length) say(`${r.role} can read tables. Accepted because the database is on this machine; a remote database needs a statistics-only login (pg-checkup role).`);
-    },
+    provider, queryText: flag('omit-query-text') ? 'removed' : 'masked',
+    checkRole: roleGate(local),
     progress: (e) => {
       if (e.step === 'connected') { tls = e.tls; verified = e.verified; return; }
       if (process.stderr.isTTY && !flag('json')) process.stderr.write(`\rReading statistics views ${e.done}/${e.total}…\x1b[K`);
     },
   });
   if (process.stderr.isTTY && !flag('json')) process.stderr.write('\r\x1b[K');
-  say(`Connected ${tls ? (verified ? 'with TLS, certificate verified' : 'with TLS, certificate not verified') : 'without TLS'}${allowPrivilegedRole ? ', privileged-role check skipped' : ''}; read ${b.datasets.length} statistics views in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+  say(`Connected ${tls ? (verified ? 'with TLS, certificate verified' : 'with TLS, certificate not verified') : 'without TLS'}; read ${b.datasets.length} statistics views in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   if (tls && !verified && !local) say(`Certificate verification is disabled for this connection. To require verification: sslmode=verify-full in the URL, and PGSSLROOTCERT=path to your provider's CA file.`);
-  if (flag('include-query-text')) say('SQL text is kept with literals masked. Comments and identifiers can still be sensitive; read the file before sharing.');
+  if (!flag('omit-query-text')) say('The file keeps each statement\'s text with quoted strings and numbers replaced by ?, so the report can name the slow query. Comments and identifiers can still be sensitive; read the file before sharing, or run with --omit-query-text.');
   const saved = save(b, `pg-checkup-${safeName(c.database)}`, c.password);
   const r = await analyze(b, { provider });
   const code = fails(r.findings) || strictFails(b) ? 1 : 0;
@@ -332,9 +351,9 @@ async function main(): Promise<number> {
       if (tls && !verified && !local) out(`    To require verification: sslmode=verify-full in the URL, and PGSSLROOTCERT=path to your provider's CA file.`);
       const role = roleInfo((await db.query(roleSql(profileFor(provider ?? providerIdFromUrl(c.url))))).rows[0] ?? {});
       const problems = roleProblems(role);
-      out(`${problems.length ? (local ? ink(33, '!') : ink(31, '✗')) : ink(32, '✓')} Login ${role.role}: ${role.monitor ? 'in pg_monitor' : 'not in pg_monitor (other sessions may be hidden)'}${problems.length ? '' : ', statistics only'}`);
+      out(`${problems.length ? (local || !requireReaderRole ? ink(33, '!') : ink(31, '✗')) : ink(32, '✓')} Login ${role.role}: ${role.monitor ? 'in pg_monitor' : 'not in pg_monitor (other sessions may be hidden)'}${problems.length ? '' : ', statistics only'}`);
       for (const p of problems) out(`    - ${p}`);
-      if (problems.length) out(`    ${local ? 'Accepted for a local database.' : 'A checkup of a remote database stops here. Create a statistics-only login: pg-checkup role'}`);
+      if (problems.length) out(`    ${local ? 'Accepted for a local database.' : (requireReaderRole ? 'A checkup of a remote database stops here (--require-reader-role). Create a read-only login: pg-checkup role' : 'A checkup will warn and continue. A read-only login is safer: pg-checkup role')}`);
       const exts = (await db.query(`select e.extname::text as name, n.nspname::text as schema, has_schema_privilege(n.nspname, 'USAGE') as usable from pg_extension e join pg_namespace n on n.oid = e.extnamespace`)).rows as { name: string; schema: string; usable: boolean }[];
       const extLine = (name: string, missing: string, mark = 33) => {
         const e = exts.find((x) => x.name === name);
@@ -344,7 +363,7 @@ async function main(): Promise<number> {
       };
       extLine('pg_stat_statements', 'query checks will be skipped');
       extLine('pgstattuple', 'bloat is estimated, not measured', 2);
-      return problems.length && !local ? 3 : 0;
+      return problems.length && !local && requireReaderRole ? 3 : 0;
     } finally { await db.end(); }
   }
   if (cmd === 'show' || cmd === 'upload') {
@@ -394,6 +413,25 @@ async function main(): Promise<number> {
     if (!w.representative) out('This window is exploratory. Pass --representative only after caches are warm and normal traffic has resumed.');
     return 0;
   }
+  if (cmd === 'live') {
+    const c = await connection();
+    const tty = Boolean(process.stdout.isTTY) && !flag('json');
+    const once = flag('once') || (!tty && !flag('json'));
+    const interval = Number(opt('interval') ?? 2);
+    const stop = new AbortController();
+    process.on('SIGINT', () => stop.abort());
+    if (tty && !once) say('Read-only. Nothing is saved or uploaded. Query text has its values masked.');
+    await runLive(c.url, {
+      ...snapshotOptionsFor(c.url), provider, interval, once, signal: stop.signal, checkRole: roleGate(isLocalHost(c.url)),
+      onFrame: (s) => {
+        if (flag('json')) { process.stdout.write(JSON.stringify(s) + '\n'); return; }
+        const text = renderLive(s, { width: process.stdout.columns, interval: once ? undefined : interval });
+        if (tty && !once) process.stdout.write('\x1b[H\x1b[J');
+        out(text);
+      },
+    });
+    return 0;
+  }
   if (cmd === 'compare' || cmd === 'verify') {
     const before = load(positionals[0]).value;
     const second = positionals.slice(1).find((s) => !/^postgres(ql)?:\/\//.test(s));
@@ -423,9 +461,9 @@ function failure(e: any) {
   if (e instanceof RoleRefused) {
     say(`${ink(31, '✗')} Stopped before reading anything: this login has more access than a checkup needs.`);
     for (const p of e.problems) say(`    - ${p}`);
-    say(`\n  Create a statistics-only login (this is also what "pg-checkup role" prints):\n`);
+    say(`\n  Create a read-only login (this is also what "pg-checkup role" prints):\n`);
     for (const line of MONITOR_ROLE_SQL.split('\n')) say(`    ${line}`);
-    say(`\n  Then run again as checkup_reader. To go ahead with this login anyway: --allow-privileged-role`);
+    say(`\n  Then run again as checkup_reader. To go ahead with this login anyway, run again without --require-reader-role`);
     return 3;
   }
   const messages: Record<string, string> = {
@@ -436,6 +474,10 @@ function failure(e: any) {
     '28P01': 'Password authentication failed. Check -U/--user and the password: a URL, PGPASSWORD, ~/.pgpass, or the prompt when run in a terminal.',
     '28000': 'The server rejected this login (pg_hba.conf). Check the user, database and connection method.',
     '3D000': 'Database not found. Check -d/--dbname.',
+    SELF_SIGNED_CERT_IN_CHAIN: "The server's TLS certificate could not be verified (this database uses a private or self-signed certificate; Supabase poolers do). To keep the connection encrypted without verifying the certificate, add ?uselibpqcompat=true&sslmode=require to the connection string (without uselibpqcompat, the driver treats require as full verification). To verify it, set PGSSLROOTCERT to the provider's CA file.",
+    DEPTH_ZERO_SELF_SIGNED_CERT: "The server's TLS certificate could not be verified (this database uses a private or self-signed certificate; Supabase poolers do). To keep the connection encrypted without verifying the certificate, add ?uselibpqcompat=true&sslmode=require to the connection string (without uselibpqcompat, the driver treats require as full verification). To verify it, set PGSSLROOTCERT to the provider's CA file.",
+    UNABLE_TO_VERIFY_LEAF_SIGNATURE: "The server's TLS certificate could not be verified (this database uses a private or self-signed certificate; Supabase poolers do). To keep the connection encrypted without verifying the certificate, add ?uselibpqcompat=true&sslmode=require to the connection string (without uselibpqcompat, the driver treats require as full verification). To verify it, set PGSSLROOTCERT to the provider's CA file.",
+    UNABLE_TO_GET_ISSUER_CERT_LOCALLY: "The server's TLS certificate could not be verified (this database uses a private or self-signed certificate; Supabase poolers do). To keep the connection encrypted without verifying the certificate, add ?uselibpqcompat=true&sslmode=require to the connection string (without uselibpqcompat, the driver treats require as full verification). To verify it, set PGSSLROOTCERT to the provider's CA file.",
     '57P03': 'The server is starting up or shutting down. Try again shortly.',
   };
   // Driver/file errors can echo secrets. Only known safe errors from this CLI retain detail.

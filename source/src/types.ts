@@ -1,4 +1,3 @@
-import type { Client } from "pg";
 import type { Profile, ProviderId } from "./provider.js";
 import type { SectionId } from "./sections.js";
 
@@ -33,7 +32,7 @@ export interface Facts {
   /** PostgreSQL 14 and earlier: whether PUBLIC can CREATE in the public schema. Null when not read. */
   publicSchemaCreate?: boolean | null;
   /** Schema of each installed extension, so its views and functions are named in full. Providers such as Supabase
-   * install extensions outside public, and a statistics-only login does not have that schema on its search path. */
+   * install extensions outside public, and a read-only login does not have that schema on its search path. */
   extSchemas?: Record<string, string>;
 }
 
@@ -49,7 +48,6 @@ export interface AnalysisCtx {
 
 /** A live connection, used only while collecting. */
 export interface Ctx extends AnalysisCtx {
-  db: Client;
   /** Sessions and pid of the scanner itself. */
   selfPid: number;
   /** The connected role, once known. */

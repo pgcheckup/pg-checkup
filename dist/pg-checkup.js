@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
 // src/collector-cli.ts
+import { homedir as homedir2 } from "node:os";
+import { join as join2 } from "node:path";
 import { readFileSync as readFileSync2, writeFileSync, statSync as statSync2, mkdirSync, existsSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { spawnSync } from "node:child_process";
@@ -168,8 +170,8 @@ function resolveConnection(a, rawEnv = process.env) {
   return { url, structured: true, needsPassword: !password, database, parts: { host: host2, port, user, database }, passwordSource };
 }
 function safeName(s, fallback = "backup") {
-  const n = s.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 60);
-  return n || fallback;
+  const n2 = s.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 60);
+  return n2 || fallback;
 }
 function withPassword(url, password) {
   const m = /^(postgres(?:ql)?:\/\/)([^:@/]*)(?::[^@]*)?@([\s\S]*)$/.exec(url);
@@ -240,11 +242,6 @@ function userSchemaSql(p, col) {
   const list2 = [...SYSTEM_SCHEMAS, ...p.managedSchemas].map((s) => `'${s}'`).join(",");
   return `(${col} not in (${list2}) and ${col} !~ '^pg_(temp|toast_temp)')`;
 }
-function userTableSql(p, schemaCol, tableCol) {
-  if (!p.watchedTables.length) return userSchemaSql(p, schemaCol);
-  const pairs = p.watchedTables.map(([s, t]) => `('${s}','${t}')`).join(",");
-  return `(${userSchemaSql(p, schemaCol)} or (${schemaCol}, ${tableCol}) in (${pairs}))`;
-}
 function hostingNotes(host2) {
   if (/\.rlwy\.net$|\.railway\.app$|railway\.internal$/.test(host2)) return { provider: "Railway", notes: [
     "Railway runs the stock Postgres image with a fixed-size volume. Free disk isn't visible from SQL, so compare the footprint in this report with the volume size in the service's Metrics tab.",
@@ -286,23 +283,25 @@ function detectProvider(url) {
 var C = (key, label, kind = "text", extra = {}) => ({ key, label, kind, ...extra });
 var NUMERIC = ["int", "bytes", "ms", "secs", "pct"];
 var us = (c, col) => userSchemaSql(c.profile, col);
-var ut = (c, schemaCol, tableCol) => userTableSql(c.profile, schemaCol, tableCol);
 var TOOLING_SQL = String.raw`(pg_catalog\.|information_schema\.|\mpg_(timezone_names|available_extensions|extension|namespace|class|proc|policy|policies|type|attribute|attrdef|constraint|index|indexes|roles|authid|auth_members|database|settings|stat_|statio_|description|depend|trigger|rewrite|enum|inherits|tables|views|sequences|locks|replication_slots)\M)`;
+var SESSION_SQL = String.raw`(^\s*(set|reset|show|begin|start|commit|end|rollback|savepoint|release|listen|unlisten|notify|deallocate|discard|prepare|close)\M|^\s*select\s+(1|version\(\)|current_setting\(\$[0-9]+\).*|pg_is_in_recovery\(\))[\x3b\s]*$|^\s*select\s+current_setting\(\$[0-9]+\)|-- source: dashboard)`;
+var ua = (c, col) => userSchemaSql({ ...c.profile, managedSchemas: [] }, col);
+var mg = (c, col) => c.profile.managedSchemas.length ? `(${col} in (${c.profile.managedSchemas.map((s) => `'${s}'`).join(",")}))` : "false";
 var inDb = "(select oid from pg_database where datname = current_database())";
 var extq = (c, name, ext = name) => {
   const s = c.facts?.extSchemas?.[ext];
   return s ? `"${s.replace(/"/g, '""')}".${name}` : name;
 };
 var pgss = (c) => `from ${extq(c, "pg_stat_statements")} s join pg_roles r on r.oid = s.userid
-  where s.dbid = ${inDb} and not ${c.profile.managedRoleSql("r.rolname")} and s.query !~* '${TOOLING_SQL}' and s.query not like '%/* pg-checkup */%'`;
+  where s.dbid = ${inDb} and not ${c.profile.managedRoleSql("r.rolname")} and s.query !~* '${TOOLING_SQL}' and s.query !~* '${SESSION_SQL}' and s.query not like '%/* pg-checkup */%'`;
 var SECRET_NAME = String.raw`(pass|secret|token|conninfo|credential|api_?key|private|_command$|(^|[._])key($|[._]))`;
 var safeValue = (col = "setting", name = "name") => `case when ${name} ~* '${SECRET_NAME}' or ${col} ~ '://|host=' then '(hidden)' else ${col} end`;
 var QUOTED = `'([^']|'')*'`;
 var DOLLAR_QUOTED = String.raw`\$([A-Za-z_]*)\$.*?\$\1\$`;
 var NUMBER = String.raw`(^|[^\w$.])-?\d+(\.\d+)?(e[+-]?\d+)?\M`;
 var KEEP_PREFIX = String.raw`\1`;
-var maskSql = (col, n = 400) => `left(regexp_replace(regexp_replace(regexp_replace(${col}, $re$${QUOTED}$re$, $$'?'$$, 'g'), $re$${DOLLAR_QUOTED}$re$, $$'?'$$, 'g'), $re$${NUMBER}$re$, $$${KEEP_PREFIX}?$$, 'g'), ${n})`;
-var setting = (names) => `select name, ${safeValue()} as setting, coalesce(unit, '') as unit, source from pg_settings where name in (${names.map((n) => `'${n}'`).join(",")}) order by name`;
+var maskSql = (col, n2 = 400) => `left(regexp_replace(regexp_replace(regexp_replace(${col}, $re$${QUOTED}$re$, $$'?'$$, 'g'), $re$${DOLLAR_QUOTED}$re$, $$'?'$$, 'g'), $re$${NUMBER}$re$, $$${KEEP_PREFIX}?$$, 'g'), ${n2})`;
+var setting = (names) => `select name, ${safeValue()} as setting, coalesce(unit, '') as unit, source from pg_settings where name in (${names.map((n2) => `'${n2}'`).join(",")}) order by name`;
 var SETTING_COLS = [C("name", "Setting", "mono"), C("setting", "Value", "mono"), C("unit", "Unit"), C("source", "Source")];
 function isConnectionLost(e) {
   const x = e;
@@ -333,10 +332,10 @@ var MORE = [
     source: "pg_stat_user_tables",
     limit: 25,
     description: "Rows changed since the last ANALYZE. The planner picks bad plans when its statistics no longer match the data.",
-    columns: [C("table", "Table", "mono"), C("live_rows", "Live rows", "int"), C("mods", "Changed since analyze", "int"), C("mod_pct", "Changed %", "pct", { warn: 20, bad: 50 }), C("last_analyzed", "Last analyzed", "ts"), C("autoanalyzes", "Auto-analyzes", "int")],
-    sql: (c) => `select schemaname || '.' || relname as "table", n_live_tup as live_rows, n_mod_since_analyze as mods, round(100.0 * n_mod_since_analyze / nullif(n_live_tup, 0), 1) as mod_pct,
+    columns: [C("table", "Table", "mono"), C("live_rows", "Live rows", "int"), C("mods", "Changed since analyze", "int"), C("mod_pct", "Changed %", "pct", { warn: 20, bad: 50 }), C("last_analyzed", "Last analyzed", "ts"), C("autoanalyzes", "Auto-analyzes", "int"), C("managed", "Provider's table", "bool")],
+    sql: (c) => `select schemaname || '.' || relname as "table", ${mg(c, "schemaname")} as managed, n_live_tup as live_rows, n_mod_since_analyze as mods, round(100.0 * n_mod_since_analyze / nullif(n_live_tup, 0), 1) as mod_pct,
       greatest(last_analyze, last_autoanalyze) as last_analyzed, autoanalyze_count as autoanalyzes
-      from pg_stat_user_tables where n_mod_since_analyze > 0 and ${us(c, "schemaname")} order by n_mod_since_analyze desc limit 25`
+      from pg_stat_user_tables where n_mod_since_analyze > 0 and ${ua(c, "schemaname")} order by n_mod_since_analyze desc limit 25`
   },
   {
     id: "t_bloat",
@@ -347,11 +346,11 @@ var MORE = [
     ext: "pgstattuple",
     hint: "Install pgstattuple to measure bloat instead of estimating: create extension pgstattuple; (the pg_monitor role can run it).",
     description: "Wasted space in the largest tables, measured with pgstattuple_approx (uses the visibility map, so it is cheap).",
-    columns: [C("table", "Table", "mono"), C("bytes", "Size", "bytes"), C("dead_pct", "Dead", "pct"), C("free_pct", "Free space", "pct"), C("bloat_pct", "Bloat", "pct", { warn: 30, bad: 60 }), C("wasted_bytes", "Wasted", "bytes")],
-    sql: (c) => `select n.nspname || '.' || t.relname as "table", pg_relation_size(t.oid) as bytes, round(a.dead_tuple_percent::numeric, 1) as dead_pct, round(a.approx_free_percent::numeric, 1) as free_pct,
+    columns: [C("table", "Table", "mono"), C("bytes", "Size", "bytes"), C("dead_pct", "Dead", "pct"), C("free_pct", "Free space", "pct"), C("bloat_pct", "Bloat", "pct", { warn: 30, bad: 60 }), C("wasted_bytes", "Wasted", "bytes"), C("managed", "Provider's table", "bool")],
+    sql: (c) => `select n.nspname || '.' || t.relname as "table", ${mg(c, "n.nspname")} as managed, pg_relation_size(t.oid) as bytes, round(a.dead_tuple_percent::numeric, 1) as dead_pct, round(a.approx_free_percent::numeric, 1) as free_pct,
       round((a.dead_tuple_percent + a.approx_free_percent)::numeric, 1) as bloat_pct, (a.dead_tuple_len + a.approx_free_space)::bigint as wasted_bytes
       from pg_class t join pg_namespace n on n.oid = t.relnamespace, lateral ${extq(c, "pgstattuple_approx", "pgstattuple")}(t.oid) a
-      where t.relkind = 'r' and ${ut(c, "n.nspname", "t.relname")} and pg_relation_size(t.oid) > 8 * 1024 * 1024 order by pg_relation_size(t.oid) desc limit 15`
+      where t.relkind = 'r' and ${ua(c, "n.nspname")} and pg_relation_size(t.oid) > 8 * 1024 * 1024 order by pg_relation_size(t.oid) desc limit 15`
   },
   // ───────── Vacuum
   {
@@ -361,9 +360,9 @@ var MORE = [
     source: "pg_stat_user_tables",
     limit: 25,
     description: "Tables with plenty of writes that neither autovacuum nor a manual VACUUM has ever visited.",
-    columns: [C("table", "Table", "mono"), C("writes", "Writes", "int"), C("live_rows", "Live rows", "int"), C("dead_rows", "Dead rows", "int"), C("last_analyzed", "Last analyzed", "ts")],
-    sql: (c) => `select schemaname || '.' || relname as "table", (n_tup_ins + n_tup_upd + n_tup_del) as writes, n_live_tup as live_rows, n_dead_tup as dead_rows, greatest(last_analyze, last_autoanalyze) as last_analyzed
-      from pg_stat_user_tables where last_vacuum is null and last_autovacuum is null and (n_tup_ins + n_tup_upd + n_tup_del) > 10000 and ${ut(c, "schemaname", "relname")} order by writes desc limit 25`
+    columns: [C("table", "Table", "mono"), C("writes", "Writes", "int"), C("live_rows", "Live rows", "int"), C("dead_rows", "Dead rows", "int"), C("last_analyzed", "Last analyzed", "ts"), C("managed", "Provider's table", "bool")],
+    sql: (c) => `select schemaname || '.' || relname as "table", ${mg(c, "schemaname")} as managed, (n_tup_ins + n_tup_upd + n_tup_del) as writes, n_live_tup as live_rows, n_dead_tup as dead_rows, greatest(last_analyze, last_autoanalyze) as last_analyzed
+      from pg_stat_user_tables where last_vacuum is null and last_autovacuum is null and (n_tup_ins + n_tup_upd + n_tup_del) > 10000 and ${ua(c, "schemaname")} order by writes desc limit 25`
   },
   // ───────── Indexes
   {
@@ -372,12 +371,12 @@ var MORE = [
     title: "Redundant indexes (prefix of another)",
     source: "pg_index",
     limit: 25,
-    description: "A non-unique index whose columns are the leading columns of a longer index on the same table. The longer index can serve the same queries.",
+    description: "A non-unique btree index whose columns are the leading columns of a longer btree index on the same table. The longer index can serve the same queries.",
     columns: [C("table", "Table", "mono"), C("redundant", "Redundant index", "mono"), C("covered_by", "Covered by", "mono"), C("bytes", "Size", "bytes")],
     sql: (c) => `with ix as (
         select i.indexrelid, i.indrelid, string_to_array(i.indkey::text, ' ') as k, string_to_array(i.indclass::text, ' ') as cl, string_to_array(i.indoption::text, ' ') as o,
                i.indisunique, i.indisprimary, ic.relam, ic.relname as name
-        from pg_index i join pg_class ic on ic.oid = i.indexrelid where i.indisvalid and i.indpred is null and i.indexprs is null)
+        from pg_index i join pg_class ic on ic.oid = i.indexrelid where i.indisvalid and i.indpred is null and i.indexprs is null and ic.relam = (select oid from pg_am where amname = 'btree'))
       select n.nspname || '.' || t.relname as "table", a.name as redundant, b.name as covered_by, pg_relation_size(a.indexrelid) as bytes
       from ix a join ix b on b.indrelid = a.indrelid and b.indexrelid <> a.indexrelid and b.relam = a.relam
         and array_length(b.k, 1) > array_length(a.k, 1)
@@ -497,6 +496,35 @@ var MORE = [
       current_setting('data_checksums') as data_checksums, pg_database_size(current_database()) as db_bytes`
   },
   {
+    id: "cfg_collation",
+    section: "config",
+    title: "Collation version",
+    source: "pg_database, pg_collation",
+    layout: "kv",
+    limit: 1,
+    minPg: 15e4,
+    description: "The collation version recorded when this database was created, against the version the operating system's locale library reports now. A mismatch means text indexes may sort differently than they were built.",
+    columns: [C("database", "Database", "mono"), C("recorded", "Recorded version", "mono"), C("actual", "Version now", "mono"), C("indexes", "Text indexes affected", "int")],
+    sql: (c) => `select d.datname::text as database, d.datcollversion::text as recorded, pg_database_collation_actual_version(d.oid)::text as actual,
+        (select count(*) from pg_index i join pg_class ic on ic.oid = i.indexrelid join pg_namespace n on n.oid = ic.relnamespace
+          where ${us(c, "n.nspname")} and exists (select 1 from unnest(string_to_array(i.indcollation::text, ' ')) x where x::oid = 100))::int as indexes
+      from pg_database d where d.datname = current_database() and d.datcollversion is not null`
+  },
+  {
+    id: "i_collation",
+    section: "indexes",
+    title: "Indexes that sort with the database collation",
+    source: "pg_index, pg_class",
+    minPg: 15e4,
+    limit: 30,
+    description: "Indexes with a text column that uses the database's default collation, largest first. These are the indexes to rebuild after a collation version change.",
+    columns: [C("table", "Table", "mono"), C("index", "Index", "mono"), C("bytes", "Size", "bytes"), C("unique", "Unique", "bool")],
+    sql: (c) => `select n.nspname || '.' || t.relname as "table", n.nspname || '.' || ic.relname as "index", pg_relation_size(i.indexrelid) as bytes, (i.indisunique or i.indisprimary) as "unique"
+      from pg_index i join pg_class ic on ic.oid = i.indexrelid join pg_class t on t.oid = i.indrelid join pg_namespace n on n.oid = t.relnamespace
+      where ${us(c, "n.nspname")} and i.indisvalid and exists (select 1 from unnest(string_to_array(i.indcollation::text, ' ')) x where x::oid = 100)
+      order by bytes desc limit 30`
+  },
+  {
     id: "cfg_safety",
     section: "config",
     title: "Durability, safety and security settings",
@@ -547,6 +575,41 @@ var MORE = [
       where n.nspname = 'public' and t.relkind in ('r','p') and not t.relrowsecurity and has_table_privilege('anon', t.oid, 'SELECT') order by est_rows desc limit 50`
   },
   {
+    id: "s_public_grants",
+    section: "security",
+    title: "Tables open to every role",
+    source: "pg_class, pg_namespace",
+    limit: 50,
+    description: "Tables, views and materialized views that the PUBLIC pseudo-role can read while row-level security is off. Every role on the server, including ones created later, inherits that access.",
+    columns: [C("table", "Relation", "mono"), C("kind", "Kind"), C("public_write", "PUBLIC can write", "bool"), C("est_rows", "Est. rows", "int")],
+    sql: (c) => `select n.nspname || '.' || t.relname as "table", case t.relkind when 'v' then 'view' when 'm' then 'materialized view' else 'table' end as kind,
+      (has_table_privilege('public', t.oid, 'INSERT') or has_table_privilege('public', t.oid, 'UPDATE') or has_table_privilege('public', t.oid, 'DELETE')) as public_write, greatest(t.reltuples, 0)::bigint as est_rows
+      from pg_class t join pg_namespace n on n.oid = t.relnamespace
+      where t.relkind in ('r','p','v','m') and ${us(c, "n.nspname")} and not t.relrowsecurity and has_table_privilege('public', t.oid, 'SELECT')
+        and not exists (select 1 from pg_depend d where d.objid = t.oid and d.deptype = 'e')
+      order by public_write desc, est_rows desc limit 50`
+  },
+  {
+    id: "s_views_rls",
+    section: "security",
+    title: "Views that skip row-level security",
+    source: "pg_class, pg_rewrite, pg_depend",
+    minPg: 15e4,
+    limit: 40,
+    description: "Views owned by a superuser or a BYPASSRLS role read their tables without row-level security, unless they are created WITH (security_invoker = true).",
+    columns: [C("view", "View", "mono"), C("owner", "Owner"), C("tables", "Reads tables with RLS", "mono"), C("open_to_all", "Readable by PUBLIC or anon", "bool")],
+    sql: (c) => `select n.nspname || '.' || v.relname as "view", pg_get_userbyid(v.relowner)::text as owner, string_agg(distinct dn.nspname || '.' || dt.relname, ', ') as tables,
+        (has_table_privilege('public', v.oid, 'SELECT') or coalesce((select has_table_privilege('anon', v.oid, 'SELECT') from pg_roles where rolname = 'anon'), false)) as open_to_all
+      from pg_class v join pg_namespace n on n.oid = v.relnamespace
+      join pg_roles o on o.oid = v.relowner
+      join pg_rewrite r on r.ev_class = v.oid
+      join pg_depend d on d.objid = r.oid and d.classid = 'pg_rewrite'::regclass and d.refclassid = 'pg_class'::regclass
+      join pg_class dt on dt.oid = d.refobjid and dt.oid <> v.oid and dt.relrowsecurity and dt.relkind in ('r','p')
+      join pg_namespace dn on dn.oid = dt.relnamespace
+      where v.relkind = 'v' and ${us(c, "n.nspname")} and (o.rolsuper or o.rolbypassrls) and not ('security_invoker=true' = any (coalesce(v.reloptions, '{}')))
+      group by 1, 2, v.oid order by open_to_all desc, 1 limit 40`
+  },
+  {
     id: "s_hba",
     section: "security",
     title: "Authentication rules",
@@ -557,6 +620,89 @@ var MORE = [
     columns: [C("line", "Line", "id"), C("type", "Type", "mono"), C("database", "Database", "mono"), C("users", "Users", "mono"), C("address", "Address", "mono"), C("method", "Method", "mono")],
     sql: () => `select line_number as line, type, array_to_string(database, ',') as database, array_to_string(user_name, ',') as users, coalesce(address, '') as address, auth_method as method
       from pg_hba_file_rules order by line_number limit 60`
+  },
+  {
+    id: "r_subs",
+    section: "replication",
+    title: "Logical replication subscriptions",
+    source: "pg_subscription, pg_stat_subscription_stats, pg_subscription_rel",
+    minPg: 15e4,
+    limit: 20,
+    description: "Each subscription in this database: whether it is enabled, how many apply and table-sync errors it has recorded, and how many of its tables have not reached the ready state.",
+    columns: [C("name", "Subscription", "mono"), C("enabled", "Enabled", "bool"), C("apply_errors", "Apply errors", "int"), C("sync_errors", "Sync errors", "int"), C("tables_total", "Tables", "int"), C("tables_not_ready", "Tables not ready", "int")],
+    sql: () => `select s.subname::text as name, s.subenabled as enabled, coalesce(st.apply_error_count, 0)::bigint as apply_errors, coalesce(st.sync_error_count, 0)::bigint as sync_errors,
+        (select count(*) from pg_subscription_rel r where r.srsubid = s.oid)::int as tables_total,
+        (select count(*) from pg_subscription_rel r where r.srsubid = s.oid and r.srsubstate <> 'r')::int as tables_not_ready
+      from pg_subscription s left join pg_stat_subscription_stats st on st.subid = s.oid
+      where s.subdbid = (select oid from pg_database where datname = current_database()) order by s.subname limit 20`
+  },
+  {
+    id: "r_noreplident",
+    section: "replication",
+    title: "Published tables that cannot replicate updates or deletes",
+    source: "pg_publication_tables, pg_class, pg_index",
+    limit: 30,
+    description: "Tables in a publication that publishes updates or deletes, with no primary key and no replica identity. Postgres rejects UPDATE and DELETE on them.",
+    columns: [C("table", "Table", "mono"), C("publication", "Publication", "mono"), C("identity", "Replica identity")],
+    sql: () => `select pt.schemaname || '.' || pt.tablename as "table", p.pubname::text as publication,
+        case c.relreplident when 'd' then 'default, no primary key' when 'n' then 'nothing' else c.relreplident::text end as identity
+      from pg_publication_tables pt join pg_publication p on p.pubname = pt.pubname
+      join pg_class c on c.oid = (quote_ident(pt.schemaname) || '.' || quote_ident(pt.tablename))::regclass
+      where (p.pubupdate or p.pubdelete)
+        and ((c.relreplident = 'd' and not exists (select 1 from pg_index i where i.indrelid = c.oid and i.indisprimary)) or c.relreplident = 'n')
+      order by 1 limit 30`
+  },
+  {
+    id: "t_unbounded",
+    section: "tables",
+    title: "Log-like tables that only grow",
+    source: "pg_stat_all_tables, pg_class",
+    limit: 20,
+    description: "Large append-only tables that have never had a row deleted since the statistics were reset: logs, audit trails, event and message tables, plus known bookkeeping tables of extensions (pgmq archives, Supabase function hooks and auth audit log).",
+    columns: [C("table", "Table", "mono"), C("bytes", "Size", "bytes", { warn: 5368709120, bad: 53687091200 }), C("inserted", "Rows inserted", "int"), C("deleted", "Rows deleted", "int")],
+    sql: (c) => `select s.schemaname || '.' || s.relname as "table", pg_total_relation_size(s.relid)::bigint as bytes, s.n_tup_ins as inserted, s.n_tup_del as deleted
+      from pg_stat_all_tables s join pg_class c on c.oid = s.relid
+      where c.relkind = 'r' and not c.relispartition and s.n_tup_ins >= 100000 and s.n_tup_del = 0 and s.n_tup_upd * 10 < s.n_tup_ins
+        and pg_total_relation_size(s.relid) >= 268435456
+        and ((${us(c, "s.schemaname")} and s.relname ~* '(^|_)(logs?|audit|audits|history|events?|archive|archived|outbox|messages|responses|runs|run_details|webhooks?|notifications?)(_|$)')
+          or (s.schemaname, s.relname) in (('supabase_functions', 'hooks'), ('auth', 'audit_log_entries')) or (s.schemaname = 'pgmq' and s.relname ~ '^a_'))
+      order by bytes desc limit 20`
+  },
+  {
+    id: "v_insert_behind",
+    section: "vacuum",
+    title: "Insert-heavy tables autovacuum has not visited",
+    source: "pg_stat_user_tables",
+    minPg: 13e4,
+    limit: 20,
+    description: "Tables whose inserts since the last vacuum are at least a million and more than twice the point where autovacuum should have started (its insert threshold plus the insert scale factor times the table's rows), and that have not been vacuumed in a week.",
+    columns: [C("table", "Table", "mono"), C("inserts_since", "Inserts since last vacuum", "int"), C("live_rows", "Live rows", "int"), C("last_vacuum", "Last vacuum", "ts")],
+    sql: (c) => `select s.schemaname || '.' || s.relname as "table", s.n_ins_since_vacuum as inserts_since, s.n_live_tup as live_rows, greatest(s.last_vacuum, s.last_autovacuum) as last_vacuum
+      from pg_stat_user_tables s join pg_class c on c.oid = s.relid
+      where s.n_ins_since_vacuum >= 1000000 and current_setting('autovacuum_vacuum_insert_threshold')::float8 >= 0
+        and s.n_ins_since_vacuum > 2 * (coalesce((select substring(o from '=(.*)$')::float8 from unnest(c.reloptions) o where o like 'autovacuum_vacuum_insert_threshold=%'), current_setting('autovacuum_vacuum_insert_threshold')::float8)
+          + coalesce((select substring(o from '=(.*)$')::float8 from unnest(c.reloptions) o where o like 'autovacuum_vacuum_insert_scale_factor=%'), current_setting('autovacuum_vacuum_insert_scale_factor')::float8) * greatest(c.reltuples, 0))
+        and coalesce(greatest(s.last_vacuum, s.last_autovacuum), '-infinity') < now() - interval '7 days' and ${ua(c, "s.schemaname")}
+      order by s.n_ins_since_vacuum desc limit 20`
+  },
+  {
+    id: "t_partitions",
+    section: "tables",
+    title: "Partitioned tables",
+    source: "pg_partitioned_table, pg_inherits",
+    limit: 50,
+    description: "Each partitioned table: how many partitions it has, whether rows are landing in the default partition, how far ahead date ranges reach, and whether one partition holds almost everything.",
+    columns: [C("parent", "Table", "mono"), C("key", "Partition key", "mono"), C("partitions", "Partitions", "int"), C("default_rows", "Rows in default partition", "int"), C("max_upper", "Latest range ends", "mono"), C("biggest_pct", "Largest partition share", "pct"), C("total_bytes", "Total size", "bytes")],
+    sql: (c) => `select n.nspname || '.' || p.relname as parent, pg_get_partkeydef(p.oid) as key, count(ch.oid)::int as partitions,
+        coalesce(sum(case when pg_get_expr(ch.relpartbound, ch.oid) = 'DEFAULT' then greatest(coalesce(s.n_live_tup, ch.reltuples), 0) end), 0)::bigint as default_rows,
+        max(substring(pg_get_expr(ch.relpartbound, ch.oid) from 'TO \\(''(\\d{4}-\\d{2}-\\d{2}[^'']*)''\\)')) as max_upper,
+        round(100.0 * max(pg_total_relation_size(ch.oid)) / nullif(sum(pg_total_relation_size(ch.oid)), 0), 1) as biggest_pct,
+        coalesce(sum(pg_total_relation_size(ch.oid)), 0)::bigint as total_bytes
+      from pg_class p join pg_namespace n on n.oid = p.relnamespace
+      join pg_inherits i on i.inhparent = p.oid join pg_class ch on ch.oid = i.inhrelid
+      left join pg_stat_all_tables s on s.relid = ch.oid
+      where p.relkind = 'p' and ${us(c, "n.nspname")}
+      group by 1, 2, p.oid order by total_bytes desc limit 50`
   },
   // ───────── Backups & recovery
   {
@@ -915,12 +1061,12 @@ var DEFS = [
     title: "Largest tables",
     source: "pg_stat_user_tables",
     limit: 50,
-    description: "Total size split into heap, indexes and TOAST, with live/dead rows and scan counts.",
-    columns: [C("table", "Table", "mono"), C("total_bytes", "Total", "bytes"), C("heap_bytes", "Heap", "bytes"), C("index_bytes", "Indexes", "bytes"), C("toast_bytes", "TOAST", "bytes"), C("live_rows", "Live rows", "int"), C("dead_rows", "Dead rows", "int"), C("seq_scan", "Seq scans", "int"), C("idx_scan", "Index scans", "int")],
-    sql: (c) => `select st.schemaname || '.' || st.relname as "table", pg_total_relation_size(st.relid) as total_bytes, pg_relation_size(st.relid) as heap_bytes,
+    description: "Total size split into heap, indexes and TOAST, with live/dead rows and scan counts. Tables that belong to the hosting provider (Supabase auth and storage, for example) are listed too, marked as the provider's, after your own.",
+    columns: [C("table", "Table", "mono"), C("total_bytes", "Total", "bytes"), C("heap_bytes", "Heap", "bytes"), C("index_bytes", "Indexes", "bytes"), C("toast_bytes", "TOAST", "bytes"), C("live_rows", "Live rows", "int"), C("dead_rows", "Dead rows", "int"), C("seq_scan", "Seq scans", "int"), C("idx_scan", "Index scans", "int"), C("managed", "Provider's table", "bool")],
+    sql: (c) => `select st.schemaname || '.' || st.relname as "table", ${mg(c, "st.schemaname")} as managed, pg_total_relation_size(st.relid) as total_bytes, pg_relation_size(st.relid) as heap_bytes,
       pg_indexes_size(st.relid) as index_bytes, greatest(pg_table_size(st.relid) - pg_relation_size(st.relid), 0) as toast_bytes,
       st.n_live_tup as live_rows, st.n_dead_tup as dead_rows, st.seq_scan, coalesce(st.idx_scan, 0) as idx_scan
-      from pg_stat_user_tables st where ${ut(c, "st.schemaname", "st.relname")} order by total_bytes desc limit 50`
+      from pg_stat_user_tables st where ${ua(c, "st.schemaname")} order by managed, total_bytes desc limit 50`
   },
   {
     id: "t_seq",
@@ -929,9 +1075,9 @@ var DEFS = [
     source: "pg_stat_user_tables",
     limit: 25,
     description: "Tables read mostly by full scans. On large tables this is a common source of CPU and I/O load.",
-    columns: [C("table", "Table", "mono"), C("seq_scan", "Seq scans", "int"), C("seq_tup_read", "Rows read by seq scans", "int"), C("rows_per_scan", "Rows/scan", "int"), C("idx_scan", "Index scans", "int"), C("live_rows", "Live rows", "int")],
-    sql: (c) => `select schemaname || '.' || relname as "table", seq_scan, seq_tup_read, (seq_tup_read / nullif(seq_scan, 0)) as rows_per_scan, coalesce(idx_scan, 0) as idx_scan, n_live_tup as live_rows
-      from pg_stat_user_tables where seq_scan > 0 and ${us(c, "schemaname")} order by seq_tup_read desc limit 25`
+    columns: [C("table", "Table", "mono"), C("seq_scan", "Seq scans", "int"), C("seq_tup_read", "Rows read by seq scans", "int"), C("rows_per_scan", "Rows/scan", "int"), C("idx_scan", "Index scans", "int"), C("live_rows", "Live rows", "int"), C("managed", "Provider's table", "bool")],
+    sql: (c) => `select schemaname || '.' || relname as "table", ${mg(c, "schemaname")} as managed, seq_scan, seq_tup_read, (seq_tup_read / nullif(seq_scan, 0)) as rows_per_scan, coalesce(idx_scan, 0) as idx_scan, n_live_tup as live_rows
+      from pg_stat_user_tables where seq_scan > 0 and ${ua(c, "schemaname")} order by seq_tup_read desc limit 25`
   },
   {
     id: "t_churn",
@@ -940,10 +1086,10 @@ var DEFS = [
     source: "pg_stat_user_tables",
     limit: 25,
     description: "Inserts, updates and deletes since the stats reset. A low HOT-update ratio means updates touch indexed columns and generate extra index and WAL work.",
-    columns: [C("table", "Table", "mono"), C("writes", "Total writes", "int"), C("inserts", "Inserts", "int"), C("updates", "Updates", "int"), C("deletes", "Deletes", "int"), C("hot_pct", "HOT updates", "pct"), C("dead_rows", "Dead rows", "int")],
-    sql: (c) => `select schemaname || '.' || relname as "table", (n_tup_ins + n_tup_upd + n_tup_del) as writes, n_tup_ins as inserts, n_tup_upd as updates, n_tup_del as deletes,
+    columns: [C("table", "Table", "mono"), C("writes", "Total writes", "int"), C("inserts", "Inserts", "int"), C("updates", "Updates", "int"), C("deletes", "Deletes", "int"), C("hot_pct", "HOT updates", "pct"), C("dead_rows", "Dead rows", "int"), C("managed", "Provider's table", "bool")],
+    sql: (c) => `select schemaname || '.' || relname as "table", ${mg(c, "schemaname")} as managed, (n_tup_ins + n_tup_upd + n_tup_del) as writes, n_tup_ins as inserts, n_tup_upd as updates, n_tup_del as deletes,
       round(100.0 * n_tup_hot_upd / nullif(n_tup_upd, 0), 1) as hot_pct, n_dead_tup as dead_rows
-      from pg_stat_user_tables where (n_tup_ins + n_tup_upd + n_tup_del) > 0 and ${ut(c, "schemaname", "relname")} order by writes desc limit 25`
+      from pg_stat_user_tables where (n_tup_ins + n_tup_upd + n_tup_del) > 0 and ${ua(c, "schemaname")} order by writes desc limit 25`
   },
   {
     id: "t_cache",
@@ -952,10 +1098,10 @@ var DEFS = [
     source: "pg_statio_user_tables",
     limit: 25,
     description: "Heap reads served from memory versus disk. Low ratios on busy tables suggest memory pressure or scans.",
-    columns: [C("table", "Table", "mono"), C("hit_pct", "Cache hit", "pct"), C("disk_reads", "Disk reads", "int"), C("cache_hits", "Cache hits", "int"), C("idx_hit_pct", "Index cache hit", "pct")],
-    sql: (c) => `select schemaname || '.' || relname as "table", round(100.0 * heap_blks_hit / nullif(heap_blks_hit + heap_blks_read, 0), 1) as hit_pct,
+    columns: [C("table", "Table", "mono"), C("hit_pct", "Cache hit", "pct"), C("disk_reads", "Disk reads", "int"), C("cache_hits", "Cache hits", "int"), C("idx_hit_pct", "Index cache hit", "pct"), C("managed", "Provider's table", "bool")],
+    sql: (c) => `select schemaname || '.' || relname as "table", ${mg(c, "schemaname")} as managed, round(100.0 * heap_blks_hit / nullif(heap_blks_hit + heap_blks_read, 0), 1) as hit_pct,
       heap_blks_read as disk_reads, heap_blks_hit as cache_hits, round(100.0 * idx_blks_hit / nullif(idx_blks_hit + idx_blks_read, 0), 1) as idx_hit_pct
-      from pg_statio_user_tables where heap_blks_read + heap_blks_hit > 1000 and ${us(c, "schemaname")} order by heap_blks_read desc limit 25`
+      from pg_statio_user_tables where heap_blks_read + heap_blks_hit > 1000 and ${ua(c, "schemaname")} order by heap_blks_read desc limit 25`
   },
   {
     id: "t_nopk",
@@ -989,12 +1135,12 @@ var DEFS = [
     title: "Unused indexes",
     source: "pg_stat_user_indexes",
     limit: 30,
-    description: "Never scanned since the stats reset (and not enforcing uniqueness). Each one still costs work on every write.",
+    description: "Never scanned since the stats reset (and not enforcing a primary key, unique or exclusion constraint). Each one still costs work on every write.",
     columns: [C("table", "Table", "mono"), C("index", "Index", "mono"), C("bytes", "Size", "bytes"), C("table_writes", "Table writes", "int"), C("definition", "Definition", "mono")],
     sql: (c) => `select s.schemaname || '.' || s.relname as "table", s.indexrelname as "index", pg_relation_size(s.indexrelid) as bytes,
       (t.n_tup_ins + t.n_tup_upd + t.n_tup_del) as table_writes, pg_get_indexdef(s.indexrelid) as definition
       from pg_stat_user_indexes s join pg_index i on i.indexrelid = s.indexrelid join pg_stat_user_tables t on t.relid = s.relid
-      where s.idx_scan = 0 and not i.indisunique and not i.indisprimary and ${us(c, "s.schemaname")} order by bytes desc limit 30`
+      where s.idx_scan = 0 and not i.indisunique and not i.indisprimary and not i.indisexclusion and ${us(c, "s.schemaname")} order by bytes desc limit 30`
   },
   {
     id: "i_dup",
@@ -1031,11 +1177,11 @@ var DEFS = [
     title: "Invalid indexes",
     source: "pg_index",
     limit: 20,
-    description: "Left behind by a failed CREATE INDEX CONCURRENTLY. They cost writes and are never used.",
+    description: "Left behind by a failed CREATE INDEX CONCURRENTLY (a build still running is not listed). They cost writes and are never used.",
     columns: [C("table", "Table", "mono"), C("index", "Index", "mono"), C("bytes", "Size", "bytes")],
     sql: (c) => `select n.nspname || '.' || t.relname as "table", ic.relname as "index", pg_relation_size(i.indexrelid) as bytes
       from pg_index i join pg_class ic on ic.oid = i.indexrelid join pg_class t on t.oid = i.indrelid join pg_namespace n on n.oid = t.relnamespace
-      where not i.indisvalid and ${us(c, "n.nspname")} limit 20`
+      where not i.indisvalid and ${us(c, "n.nspname")}${c.version >= 12e4 ? " and not exists (select 1 from pg_stat_progress_create_index p where p.index_relid = i.indexrelid)" : ""} limit 20`
   },
   // ───────── Blocked transactions
   {
@@ -1178,9 +1324,9 @@ var DEFS = [
     source: "pg_replication_slots",
     limit: 20,
     description: "An inactive slot forces Postgres to keep WAL it hasn't delivered, which can fill the disk.",
-    columns: [C("slot", "Slot", "mono"), C("type", "Type"), C("active", "Active", "bool"), C("status", "WAL status"), C("retained_bytes", "WAL retained", "bytes", { warn: 1073741824, bad: 5368709120 }), C("plugin", "Plugin", "mono")],
+    columns: [C("slot", "Slot", "mono"), C("type", "Type"), C("active", "Active", "bool"), C("status", "WAL status"), C("retained_bytes", "WAL retained", "bytes", { warn: 1073741824, bad: 5368709120 }), C("plugin", "Plugin", "mono"), C("inactive_since", "Inactive since", "ts"), C("invalidated", "Invalidated because")],
     sql: (c) => `select slot_name::text as slot, slot_type as type, active, ${c.version >= 13e4 ? "wal_status" : "null::text"} as status,
-      pg_wal_lsn_diff(case when pg_is_in_recovery() then pg_last_wal_replay_lsn() else pg_current_wal_lsn() end, restart_lsn)::bigint as retained_bytes, coalesce(plugin::text, '') as plugin
+      pg_wal_lsn_diff(case when pg_is_in_recovery() then pg_last_wal_replay_lsn() else pg_current_wal_lsn() end, restart_lsn)::bigint as retained_bytes, coalesce(plugin::text, '') as plugin, ${c.version >= 17e4 ? "inactive_since" : "null::timestamptz"} as inactive_since, ${c.version >= 17e4 ? "invalidation_reason::text" : "null::text"} as invalidated
       from pg_replication_slots order by retained_bytes desc nulls last limit 20`
   },
   {
@@ -1248,7 +1394,7 @@ var DEFS = [
     limit: 20,
     description: "Settings that control WAL size, retention, archiving and replication capacity.",
     columns: SETTING_COLS,
-    sql: () => setting(["wal_level", "max_wal_size", "min_wal_size", "wal_keep_size", "max_slot_wal_keep_size", "wal_compression", "archive_mode", "archive_timeout", "checkpoint_timeout", "checkpoint_completion_target", "max_wal_senders", "max_replication_slots", "synchronous_commit"])
+    sql: () => setting(["wal_level", "max_wal_size", "min_wal_size", "wal_keep_size", "max_slot_wal_keep_size", "wal_compression", "archive_mode", "archive_timeout", "checkpoint_timeout", "checkpoint_completion_target", "max_wal_senders", "max_replication_slots", "synchronous_commit", "track_wal_io_timing", "max_logical_replication_workers"])
   },
   {
     id: "r_pubs",
@@ -1269,10 +1415,10 @@ var DEFS = [
     source: "pg_stat_user_tables",
     limit: 30,
     description: "Tables carrying dead rows, and when they were last vacuumed and analyzed.",
-    columns: [C("table", "Table", "mono"), C("dead_rows", "Dead rows", "int"), C("dead_pct", "Dead %", "pct", { warn: 10, bad: 30 }), C("live_rows", "Live rows", "int"), C("last_vacuum", "Last vacuum", "ts"), C("last_autovacuum", "Last autovacuum", "ts"), C("last_autoanalyze", "Last autoanalyze", "ts"), C("autovacuums", "Autovacuums", "int")],
-    sql: (c) => `select schemaname || '.' || relname as "table", n_dead_tup as dead_rows, round(100.0 * n_dead_tup / nullif(n_live_tup + n_dead_tup, 0), 1) as dead_pct, n_live_tup as live_rows,
+    columns: [C("table", "Table", "mono"), C("dead_rows", "Dead rows", "int"), C("dead_pct", "Dead %", "pct", { warn: 10, bad: 30 }), C("live_rows", "Live rows", "int"), C("last_vacuum", "Last vacuum", "ts"), C("last_autovacuum", "Last autovacuum", "ts"), C("last_autoanalyze", "Last autoanalyze", "ts"), C("autovacuums", "Autovacuums", "int"), C("managed", "Provider's table", "bool")],
+    sql: (c) => `select schemaname || '.' || relname as "table", ${mg(c, "schemaname")} as managed, n_dead_tup as dead_rows, round(100.0 * n_dead_tup / nullif(n_live_tup + n_dead_tup, 0), 1) as dead_pct, n_live_tup as live_rows,
       last_vacuum, last_autovacuum, last_autoanalyze, autovacuum_count as autovacuums
-      from pg_stat_user_tables where n_dead_tup > 0 and ${ut(c, "schemaname", "relname")} order by n_dead_tup desc limit 30`
+      from pg_stat_user_tables where n_dead_tup > 0 and ${ua(c, "schemaname")} order by n_dead_tup desc limit 30`
   },
   {
     id: "v_age",
@@ -1350,9 +1496,9 @@ var DEFS = [
     layout: "kv",
     limit: 1,
     description: "Counters the database keeps since the last stats reset.",
-    columns: [C("commits", "Commits", "int"), C("rollbacks", "Rollbacks", "int"), C("rollback_pct", "Rollback rate", "pct", { warn: 5, bad: 20 }), C("deadlocks", "Deadlocks", "int", { warn: 1, bad: 10 }), C("conflicts", "Recovery conflicts", "int"), C("temp_files", "Temp files", "int"), C("temp_bytes", "Temp bytes", "bytes"), C("checksum_failures", "Checksum failures", "int", { bad: 1 }), C("stats_reset", "Since", "ts"), C("next_xid", "Transaction counter", "int")],
+    columns: [C("commits", "Commits", "int"), C("rollbacks", "Rollbacks", "int"), C("rollback_pct", "Rollback rate", "pct", { warn: 5, bad: 20 }), C("deadlocks", "Deadlocks", "int", { warn: 1, bad: 10 }), C("conflicts", "Recovery conflicts", "int"), C("temp_files", "Temp files", "int"), C("temp_bytes", "Temp bytes", "bytes"), C("checksum_failures", "Checksum failures", "int", { bad: 1 }), C("sessions", "Sessions", "int"), C("sessions_abandoned", "Client vanished", "int"), C("sessions_fatal", "Ended by error", "int"), C("sessions_killed", "Killed by an operator", "int"), C("stats_reset", "Since", "ts"), C("next_xid", "Transaction counter", "int")],
     sql: (c) => `select xact_commit as commits, xact_rollback as rollbacks, round(100.0 * xact_rollback / nullif(xact_commit + xact_rollback, 0), 2) as rollback_pct, deadlocks, conflicts, temp_files, temp_bytes,
-      coalesce(checksum_failures, 0) as checksum_failures, stats_reset, ${c.version >= 13e4 ? "pg_snapshot_xmax(pg_current_snapshot())::text::bigint" : "txid_snapshot_xmax(txid_current_snapshot())::bigint"} as next_xid
+      coalesce(checksum_failures, 0) as checksum_failures, ${c.version >= 14e4 ? "sessions" : "null::bigint"} as sessions, ${c.version >= 14e4 ? "sessions_abandoned" : "null::bigint"} as sessions_abandoned, ${c.version >= 14e4 ? "sessions_fatal" : "null::bigint"} as sessions_fatal, ${c.version >= 14e4 ? "sessions_killed" : "null::bigint"} as sessions_killed, stats_reset, ${c.version >= 13e4 ? "pg_snapshot_xmax(pg_current_snapshot())::text::bigint" : "txid_snapshot_xmax(txid_current_snapshot())::bigint"} as next_xid
       from pg_stat_database where datname = current_database()`
   },
   {
@@ -1696,9 +1842,9 @@ var RoleRefused = class extends Error {
   }
   problems;
 };
-function requireMonitoringRole(role, allowPrivilegedRole2 = false) {
+function requireMonitoringRole(role, allowPrivilegedRole = false) {
   const problems = roleProblems(role);
-  if (problems.length && !allowPrivilegedRole2) throw new RoleRefused(problems);
+  if (problems.length && !allowPrivilegedRole) throw new RoleRefused(problems);
 }
 var MONITOR_ROLE_SQL = `create role checkup_reader login password 'choose-a-password';
 grant pg_monitor to checkup_reader;
@@ -1718,7 +1864,7 @@ function fingerprint(connectionString) {
 
 // src/collect.ts
 var TAG = "/* pg-checkup */";
-var COLLECTOR_VERSION = "0.3.1";
+var COLLECTOR_VERSION = "0.3.2";
 var LOCAL = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 var isLocalHost = (connectionString) => {
   try {
@@ -1733,7 +1879,7 @@ var pinned = (address) => () => {
   s.connect = (port, _host, ...rest) => connect2(port, address, ...rest);
   return s;
 };
-var base = (connectionString, address) => ({ connectionString, statement_timeout: 15e3, connectionTimeoutMillis: 1e4, application_name: "pg-checkup", ...address ? { stream: pinned(address) } : {} });
+var base = (connectionString, address, connectMs = 1e4) => ({ connectionString, statement_timeout: 15e3, connectionTimeoutMillis: connectMs, application_name: "pg-checkup", ...address ? { stream: pinned(address) } : {} });
 async function connect(url, local, address) {
   const u = new URL(url);
   const explicit = u.searchParams.has("sslmode") || u.searchParams.has("ssl");
@@ -1743,22 +1889,29 @@ async function connect(url, local, address) {
   if (process.env.PGSSLROOTCERT && !u.searchParams.has("sslrootcert") && tlsWanted) {
     u.searchParams.set("sslrootcert", process.env.PGSSLROOTCERT);
   }
-  let db;
-  try {
-    db = new pg.Client(base(u.toString(), address));
-  } catch (e) {
-    throw new Error(`Could not set up the connection: ${e.message}. If PGSSLROOTCERT is set, check that the file exists and is readable.`);
-  }
-  db.on("error", () => {
-  });
-  try {
-    await db.connect();
-    const ssl = db.ssl;
-    return { db, tls: Boolean(ssl), verified: Boolean(ssl && (typeof ssl !== "object" || ssl.rejectUnauthorized !== false)) };
-  } catch (e) {
-    await db.end().catch(() => {
+  const attempts = local ? 1 : 2;
+  for (let n2 = 1; ; n2++) {
+    let db;
+    try {
+      db = new pg.Client(base(u.toString(), address, local ? 1e4 : 25e3));
+    } catch (e) {
+      throw new Error(`Could not set up the connection: ${e.message}. If PGSSLROOTCERT is set, check that the file exists and is readable.`);
+    }
+    db.on("error", () => {
     });
-    throw e;
+    try {
+      await db.connect();
+      const ssl = db.ssl;
+      return { db, tls: Boolean(ssl), verified: Boolean(ssl && (typeof ssl !== "object" || ssl.rejectUnauthorized !== false)) };
+    } catch (e) {
+      await db.end().catch(() => {
+      });
+      if (/timeout/i.test(e.message ?? "")) {
+        if (n2 < attempts) continue;
+        throw new Error(`The database did not answer in ${local ? 10 : 25} seconds${attempts > 1 ? ` (tried ${attempts} times)` : ""}. Serverless databases such as Neon can take a while to wake from idle, so try again in a minute. If it keeps happening, check the host and port, and that this network is allowed to reach the database.`);
+      }
+      throw e;
+    }
   }
 }
 async function openReadOnlySession(connectionString, address) {
@@ -1787,47 +1940,64 @@ var TEXT_COLUMNS = /* @__PURE__ */ new Set(["query", "blocked_query", "blocking_
 var SQL_TEXT_DATASETS = /^(q_|b_)/;
 var NO_TEXT = "(query text not collected)";
 var withoutText = (r) => Object.fromEntries(Object.entries(r).map(([k, x]) => [k, TEXT_COLUMNS.has(k) || k === "detail" && r.holder === "Backend session" ? NO_TEXT : x]));
+async function collectWith(run, source, opts = {}) {
+  if (source.readOnly !== true) throw new Error("Collector runners must enforce read-only execution.");
+  if (!/^[a-f0-9]{24}$/.test(source.target)) throw new Error("Invalid database fingerprint.");
+  const { tls, verified, local } = source;
+  const q = (sql, params) => run(`${TAG} ${sql}`, params);
+  const [{ v, s, pid }] = await q(VERSION_SQL);
+  const providerId = opts.provider ?? source.provider;
+  const profile = profileFor(providerId);
+  const ctx = { version: v, opts, profile, selfPid: source.sessionAffinity ? pid : 0, tls, local, facts: {}, q };
+  opts.progress?.({ step: "connected", version: String(s), tls, verified });
+  const role = roleInfo((await ctx.q(roleSql(profile)))[0] ?? {});
+  await opts.checkRole?.(role);
+  const extSchemas = Object.fromEntries((await ctx.q(EXT_SCHEMA_SQL).catch(() => [])).map((r) => [r.extname, r.nspname]));
+  const facts = { publicSchemaCreate: v < 15e4 ? await ctx.q(PUBLIC_CREATE_SQL).then((r) => Boolean(r[0]?.open), () => null) : null, extSchemas };
+  ctx.facts = facts;
+  const removed = opts.queryText === "removed";
+  const datasets = (await collectDatasets(ctx, (done, total) => opts.progress?.({ step: "read", done, total }))).map((d) => ({
+    id: d.id,
+    title: d.title,
+    source: d.source,
+    capped: d.capped,
+    rows: removed && SQL_TEXT_DATASETS.test(d.id) ? d.rows.map(withoutText) : d.rows,
+    ...d.note ? { note: d.note } : {},
+    ...d.error ? { error: d.error } : {}
+  }));
+  const vitals = await collectVitalsRow(ctx).catch(() => ({}));
+  const hosting = source.hosting ?? null;
+  return {
+    format: BUNDLE_FORMAT,
+    version: BUNDLE_VERSION,
+    collectedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    collector: COLLECTOR_VERSION,
+    server: { versionNum: v, version: s },
+    provider: providerId,
+    hosting: hosting && HOSTING_LABELS.includes(hosting) ? hosting : null,
+    connection: { tls, local, verified },
+    session: { ...role, tls, readOnly: source.readOnly },
+    target: source.target,
+    queryText: removed ? "removed" : "masked",
+    facts,
+    vitals,
+    datasets
+  };
+}
 async function collect(connectionString, opts = {}) {
   const { db, tls, verified, local } = await openReadOnlySession(connectionString, opts.connectAddress);
   try {
-    const [{ v, s, pid }] = (await db.query(`${TAG} ${VERSION_SQL}`)).rows;
-    const providerId = opts.provider ?? providerIdFromUrl(connectionString);
-    const profile = profileFor(providerId);
-    const ctx = { db, version: v, opts, profile, selfPid: pid, tls, local, facts: {}, q: async (sql, params) => (await db.query(`${TAG} ${sql}`, params)).rows };
-    opts.progress?.({ step: "connected", version: String(s), tls, verified });
-    const role = roleInfo((await ctx.q(roleSql(profile)))[0] ?? {});
-    await opts.checkRole?.(role);
-    const extSchemas = Object.fromEntries((await ctx.q(EXT_SCHEMA_SQL).catch(() => [])).map((r) => [r.extname, r.nspname]));
-    const facts = { publicSchemaCreate: v < 15e4 ? await ctx.q(PUBLIC_CREATE_SQL).then((r) => Boolean(r[0]?.open), () => null) : null, extSchemas };
-    ctx.facts = facts;
-    const removed = opts.queryText === "removed";
-    const datasets = (await collectDatasets(ctx, (done, total) => opts.progress?.({ step: "read", done, total }))).map((d) => ({
-      id: d.id,
-      title: d.title,
-      source: d.source,
-      capped: d.capped,
-      rows: removed && SQL_TEXT_DATASETS.test(d.id) ? d.rows.map(withoutText) : d.rows,
-      ...d.note ? { note: d.note } : {},
-      ...d.error ? { error: d.error } : {}
-    }));
-    const vitals = await collectVitalsRow(ctx).catch(() => ({}));
     const hosting = detectProvider(connectionString)?.provider ?? null;
-    return {
-      format: BUNDLE_FORMAT,
-      version: BUNDLE_VERSION,
-      collectedAt: (/* @__PURE__ */ new Date()).toISOString(),
-      collector: COLLECTOR_VERSION,
-      server: { versionNum: v, version: s },
-      provider: providerId,
-      hosting: hosting && HOSTING_LABELS.includes(hosting) ? hosting : null,
-      connection: { tls, local, verified },
-      session: { ...role, tls, readOnly: true },
+    return await collectWith(async (sql, params) => (await db.query(sql, params)).rows, {
       target: fingerprint(connectionString),
-      queryText: removed ? "removed" : "masked",
-      facts,
-      vitals,
-      datasets
-    };
+      provider: providerIdFromUrl(connectionString),
+      hosting: hosting && HOSTING_LABELS.includes(hosting) ? hosting : null,
+      tls,
+      verified,
+      local,
+      readOnly: true,
+      sessionAffinity: true
+    }, opts);
   } finally {
     await db.end();
   }
@@ -1852,8 +2022,9 @@ var CATEGORY = {
 };
 
 // src/checkdef.ts
-var pl = (n, one2, many) => n === 1 ? one2 : many;
-var top = (rows3, n = 10) => rows3.slice(0, n);
+var managedNote = (rows3) => rows3.some((r) => r.managed === true || r.managed === "t") ? " Some of these tables belong to your hosting provider (marked in the evidence). You often cannot change them, but you can usually still VACUUM them, and reduce what feeds them, for example log retention settings or what your app writes there. If neither is allowed, ask the provider." : "";
+var pl = (n2, one2, many) => n2 === 1 ? one2 : many;
+var top = (rows3, n2 = 10) => rows3.slice(0, n2);
 var GB = 1024 ** 3;
 var MB = 1024 ** 2;
 
@@ -1966,7 +2137,7 @@ var CHECKS_A = [
         severity: "warning",
         title: `${r.length} large ${pl(r.length, "table is", "tables are")} mostly read by sequential scan`,
         why: "Repeated full scans of big tables drive CPU and I/O load.",
-        fix: "Find the filtered columns in pg_stat_statements and test a supporting index.",
+        fix: "Find the filtered columns in pg_stat_statements and test a supporting index." + managedNote(r),
         evidence: top(r)
       } : null;
     }
@@ -2005,11 +2176,153 @@ var CHECKS_A = [
       if (r.length) return {
         severity: "info",
         title: `${r.length} ${pl(r.length, "table has", "tables have")} no primary key`,
-        why: "Breaks logical replication of updates and deletes, and makes rows hard to address safely.",
+        why: "Without a key, duplicate rows are possible and a single row is hard to update or delete safely. If the table is ever published for logical replication, updates and deletes on it will fail.",
         fix: "Add a primary key, or REPLICA IDENTITY FULL if the table is published.",
         evidence: top(r)
       };
       return all.length ? { note: `${all.length} small ${pl(all.length, "table", "tables")} (under 1,000 rows) ${pl(all.length, "has", "have")} no primary key: ${all.slice(0, 5).map((x) => x.table).join(", ")}.` } : null;
+    }
+  },
+  {
+    id: "tables.unbounded_growth",
+    section: "tables",
+    title: "Log-like tables are trimmed",
+    looks: "Large append-only tables (logs, audit trails, events, messages, extension archives) that have never had a row deleted.",
+    flags: "Info from 256 MB; warning from 5 GB; critical from 50 GB.",
+    uses: ["t_unbounded"],
+    run: ({ rows: rows3 }) => {
+      const r = rows3("t_unbounded");
+      if (!r.length) return null;
+      const biggest = Math.max(...r.map((x) => num(x.bytes)));
+      return {
+        severity: biggest >= 50 * GB ? "critical" : biggest >= 5 * GB ? "warning" : "info",
+        title: `${r.length} ${pl(r.length, "table only grows", "tables only grow")}, the largest ${biggest >= GB ? `${(biggest / GB).toFixed(1)} GB` : `${Math.round(biggest / MB)} MB`}`,
+        why: "Tables like these take inserts all day and nothing ever removes a row. They grow until they dominate disk, backups and restore time, and queries that scan them get slower every month.",
+        fix: "Decide how long the data is useful. Delete older rows on a schedule (pg_cron works), or partition by date and drop old partitions, which is instant and leaves no dead rows.",
+        sql: top(r, 10).map((x) => `-- ${x.table}: keep 90 days, adjust the column and age to suit
+-- DELETE FROM ${x.table} WHERE created_at < now() - interval '90 days';`).join("\n"),
+        evidence: top(r)
+      };
+    }
+  },
+  {
+    id: "vacuum.insert_only_behind",
+    section: "vacuum",
+    title: "Insert-heavy tables get vacuumed",
+    looks: "Tables with a million or more inserts since their last vacuum that have not been vacuumed for a week (PostgreSQL 13+).",
+    flags: "Warning.",
+    uses: ["v_insert_behind"],
+    run: ({ rows: rows3 }) => {
+      const r = rows3("v_insert_behind");
+      if (!r.length) return null;
+      return {
+        severity: "warning",
+        title: `${r.length} insert-heavy ${pl(r.length, "table has", "tables have")} not been vacuumed in a week`,
+        why: "Vacuum sets the visibility map that makes index-only scans fast and freezes old rows before they force an emergency anti-wraparound vacuum. Since PostgreSQL 13 inserts alone should trigger it, so a week without one means autovacuum is blocked or throttled.",
+        fix: "Check that autovacuum is on and not saturated, and that no long transaction holds the horizon back. Lower the insert threshold on the table so vacuum runs more often.",
+        sql: top(r, 10).map((x) => `ALTER TABLE ${x.table} SET (autovacuum_vacuum_insert_scale_factor = 0.02);`).join("\n"),
+        evidence: top(r)
+      };
+    }
+  },
+  {
+    id: "logs.client_disconnects",
+    section: "logs",
+    title: "Clients disconnect cleanly",
+    looks: "Sessions that ended because the client vanished, hit a fatal error, or were killed by an operator, as a share of all sessions (PostgreSQL 14+).",
+    flags: "Warning at 5% of at least 100 sessions; critical at 20%.",
+    uses: ["l_db"],
+    run: ({ rows: rows3 }) => {
+      const r = rows3("l_db")[0];
+      if (!r || r.sessions === null || r.sessions === void 0) return null;
+      const total = num(r.sessions), lost = num(r.sessions_abandoned) + num(r.sessions_fatal) + num(r.sessions_killed);
+      if (total < 100) return null;
+      const pct = 100 * lost / total;
+      if (pct < 5) return null;
+      return {
+        severity: pct >= 20 ? "critical" : "warning",
+        title: `${pct.toFixed(0)}% of sessions ended abnormally (${lost.toLocaleString()} of ${total.toLocaleString()})`,
+        why: "Sessions end abnormally when the client disappears without saying goodbye, hits a fatal error, or is terminated. A high share usually points to an application or pooler dropping connections, a network or timeout setting that is too tight, or something killing backends.",
+        fix: "Look for idle-connection timeouts in the pooler or load balancer that are shorter than the application's connection lifetime, and read the server log around the times connections drop.",
+        evidence: { sessions: total, abandoned: r.sessions_abandoned, fatal: r.sessions_fatal, killed: r.sessions_killed }
+      };
+    }
+  },
+  {
+    id: "tables.partition_default_rows",
+    section: "tables",
+    title: "Rows land in the right partition",
+    looks: "Rows sitting in a default partition.",
+    flags: "Warning when a default partition holds any rows.",
+    uses: ["t_partitions"],
+    run: ({ rows: rows3 }) => {
+      const r = rows3("t_partitions").filter((x) => num(x.default_rows) > 0);
+      if (!r.length) return null;
+      return {
+        severity: "warning",
+        title: `${r.length} partitioned ${pl(r.length, "table has", "tables have")} rows in the default partition`,
+        why: "Those rows matched no partition. Creating a partition that overlaps them later fails until they are moved, and the default partition is scanned by many queries.",
+        fix: "Create the missing partitions, then move the rows: detach the default partition, insert its rows into the parent, and re-attach an empty one.",
+        evidence: top(r)
+      };
+    }
+  },
+  {
+    id: "tables.partition_no_future",
+    section: "tables",
+    title: "Date partitions exist for new rows",
+    looks: "Range-partitioned tables whose latest partition ends in the past or within a day.",
+    flags: "Warning when no partition accepts tomorrow's rows.",
+    uses: ["t_partitions"],
+    run: ({ rows: rows3 }) => {
+      const soon = Date.now() + 864e5;
+      const r = rows3("t_partitions").filter((x) => x.max_upper && Date.parse(String(x.max_upper)) <= soon);
+      if (!r.length) return null;
+      return {
+        severity: "warning",
+        title: `${r.length} date-partitioned ${pl(r.length, "table has", "tables have")} no partition for upcoming rows`,
+        why: "Inserts for a date outside every partition fail, or fall into the default partition. Missing partitions are usually found by an outage, at the turn of a month.",
+        fix: "Create the next partitions ahead of time, with pg_partman or a scheduled job (pg_cron), and alert when the newest partition is less than a week ahead.",
+        evidence: top(r)
+      };
+    }
+  },
+  {
+    id: "tables.partition_count",
+    section: "tables",
+    title: "Partition counts stay manageable",
+    looks: "Tables with a very large number of partitions.",
+    flags: "Warning at 1,000 partitions or more.",
+    uses: ["t_partitions"],
+    run: ({ rows: rows3 }) => {
+      const r = rows3("t_partitions").filter((x) => num(x.partitions) >= 1e3);
+      if (!r.length) return null;
+      return {
+        severity: "warning",
+        title: `${r.length} partitioned ${pl(r.length, "table has", "tables have")} 1,000 partitions or more`,
+        why: "Query planning time and memory grow with the number of partitions, and every lock-taking command touches all of them.",
+        fix: "Use a coarser partition interval, drop or archive old partitions, or sub-partition less aggressively. Always filter on the partition key so the planner can prune.",
+        evidence: top(r)
+      };
+    }
+  },
+  {
+    id: "tables.partition_skew",
+    section: "tables",
+    title: "Partitions share the data",
+    looks: "Partitioned tables where one partition holds nearly all the data.",
+    flags: "Info when one of 4+ partitions holds over 90% of a table over 1 GB.",
+    uses: ["t_partitions"],
+    run: ({ rows: rows3 }) => {
+      const r = rows3("t_partitions").filter((x) => num(x.partitions) >= 4 && num(x.biggest_pct) > 90 && num(x.total_bytes) >= GB);
+      if (!r.length) return null;
+      return {
+        severity: "info",
+        title: `${r.length} partitioned ${pl(r.length, "table keeps", "tables keep")} almost everything in one partition`,
+        why: "Partitioning only helps when queries can skip partitions. One dominant partition means the split gives no pruning, vacuum or retention benefit.",
+        fix: "Choose a partition key that spreads rows (often a time column or a tenant hash), or merge the empty partitions.",
+        evidence: top(r)
+      };
     }
   },
   {
@@ -2025,7 +2338,7 @@ var CHECKS_A = [
         severity: "warning",
         title: `${r.length} ${pl(r.length, "table has", "tables have")} stale planner statistics`,
         why: "The planner picks bad plans when its statistics no longer match the data.",
-        fix: "Run ANALYZE on them, and lower autovacuum_analyze_scale_factor on hot tables.",
+        fix: "Run ANALYZE on them, and lower autovacuum_analyze_scale_factor on hot tables." + managedNote(r),
         evidence: top(r)
       } : null;
     }
@@ -2048,7 +2361,7 @@ var CHECKS_A = [
         severity: crit ? "critical" : "warning",
         title: `${r.length} ${pl(r.length, "table is", "tables are")} heavily bloated (${Math.round(wasted / MB).toLocaleString()} MB wasted${db ? `, ${Math.round(100 * wasted / db)}% of the database` : ""})`,
         why: "Wasted space slows scans, bloats caches and wastes disk.",
-        fix: "Fix what blocks vacuum, then reclaim space with pg_repack (avoid VACUUM FULL on live tables).",
+        fix: "Fix what blocks vacuum, then reclaim space with pg_repack (avoid VACUUM FULL on live tables)." + managedNote(r),
         evidence: top(r)
       };
     }
@@ -2100,7 +2413,7 @@ var CHECKS_A = [
     run: ({ rows: rows3 }) => {
       const all = rows3("i_dup");
       if (!all.length) return null;
-      const waste = all.reduce((n, x) => n + num(x.bytes) * (1 - 1 / num(x.copies)), 0);
+      const waste = all.reduce((n2, x) => n2 + num(x.bytes) * (1 - 1 / num(x.copies)), 0);
       if (waste < MB) return { note: `${all.length} ${pl(all.length, "set", "sets")} of duplicate indexes on tiny tables (${Math.round(waste / 1024)} KB wasted): ${all.slice(0, 3).map((x) => x.indexes).join("; ")}.` };
       return { severity: waste >= 100 * MB ? "warning" : "info", title: `${all.length} ${pl(all.length, "set", "sets")} of duplicate indexes (${Math.round(waste / MB)} MB wasted)`, why: "Each copy doubles the write cost for no read benefit.", fix: "Keep one, the primary key or unique one if there is such a one, and DROP INDEX CONCURRENTLY the others after checking that no constraint, replication setup or maintenance script refers to them by name.", evidence: top(all) };
     }
@@ -2343,10 +2656,10 @@ var CHECKS_A = [
     uses: ["c_ssl"],
     run: ({ rows: rows3 }) => {
       const r = rows3("c_ssl").filter((x) => x.remote && !x.encrypted);
-      const n = r.reduce((a, x) => a + num(x.sessions), 0);
-      return n ? {
+      const n2 = r.reduce((a, x) => a + num(x.sessions), 0);
+      return n2 ? {
         severity: "warning",
-        title: `${n} remote ${pl(n, "connection isn't", "connections aren't")} using TLS`,
+        title: `${n2} remote ${pl(n2, "connection isn't", "connections aren't")} using TLS`,
         why: "Credentials and data cross the network unencrypted.",
         fix: "Require TLS (hostssl in pg_hba.conf, or your provider's enforce-SSL setting) and use sslmode=require.",
         evidence: r
@@ -2388,7 +2701,7 @@ var CHECKS_B = [
     flags: "Warning; critical if a slot is lost or retains 5 GB+.",
     uses: ["r_slots"],
     run: ({ ctx, rows: rows3 }) => {
-      const r = rows3("r_slots").filter((x) => !ctx.profile.internalSlots.includes(String(x.slot))).filter((x) => !x.active || x.status === "unreserved" || x.status === "lost");
+      const r = rows3("r_slots").filter((x) => !ctx.profile.internalSlots.includes(String(x.slot))).filter((x) => !x.active || x.status === "unreserved" || x.status === "lost" || x.invalidated);
       if (!r.length) return null;
       return {
         severity: r.some((x) => x.status === "lost" || num2(x.retained_bytes) > 5 * GB) ? "critical" : "warning",
@@ -2396,6 +2709,56 @@ var CHECKS_B = [
         why: "An inactive slot forces Postgres to keep all undelivered WAL, which can fill the disk.",
         fix: "If the consumer is gone, pg_drop_replication_slot(name). Otherwise fix the consumer, and set max_slot_wal_keep_size.",
         evidence: r
+      };
+    }
+  },
+  {
+    id: "replication.subscription_stuck",
+    section: "replication",
+    title: "Logical subscriptions are applying changes",
+    looks: "Subscriptions in this database that are disabled, have recorded apply or table-sync errors, or have tables that have not reached the ready state (PostgreSQL 15+).",
+    flags: "Warning when a subscription is disabled or has recorded errors; info when only tables are not ready yet.",
+    uses: ["r_subs"],
+    run: ({ rows: rows3 }) => {
+      const r = rows3("r_subs");
+      if (!r.length) return null;
+      const bad = r.filter((x) => x.enabled === false || x.enabled === "f" || num2(x.apply_errors) > 0 || num2(x.sync_errors) > 0);
+      const behind = r.filter((x) => num2(x.tables_not_ready) > 0);
+      if (!bad.length && !behind.length) return null;
+      if (!bad.length) return {
+        severity: "info",
+        title: `${behind.length} ${pl(behind.length, "subscription has", "subscriptions have")} tables still synchronizing`,
+        why: "A table that has not reached the ready state is still copying its initial data or catching up. That is normal right after creating a subscription, and a problem if it never ends.",
+        fix: "Check again in a while. If it stays, look at pg_subscription_rel and the subscriber's log for the table that is stuck.",
+        evidence: behind
+      };
+      return {
+        severity: "warning",
+        title: `${bad.length} logical ${pl(bad.length, "subscription is", "subscriptions are")} disabled or recording errors`,
+        why: "A disabled or failing subscription stops applying changes from the publisher, so this database falls further behind, and the publisher keeps WAL for it until the disk fills.",
+        fix: "Read the subscriber's log for the error (usually a unique violation, a missing row or a missing replica identity), fix it, then ALTER SUBSCRIPTION ... ENABLE if it was disabled.",
+        evidence: bad
+      };
+    }
+  },
+  {
+    id: "replication.no_replica_identity",
+    section: "replication",
+    title: "Published tables can replicate updates and deletes",
+    looks: "Tables in a publication that publishes updates or deletes, with no primary key and no replica identity.",
+    flags: "Critical; every UPDATE or DELETE on such a table fails.",
+    uses: ["r_noreplident"],
+    run: ({ rows: rows3 }) => {
+      const r = rows3("r_noreplident");
+      if (!r.length) return null;
+      return {
+        severity: "critical",
+        title: `${r.length} published ${pl(r.length, "table cannot", "tables cannot")} replicate updates or deletes`,
+        why: "Logical replication identifies a changed row by its replica identity. Without a primary key or one set explicitly, Postgres rejects UPDATE and DELETE on the table, so the application errors the moment it writes.",
+        fix: "Add a primary key. If that is not possible, set REPLICA IDENTITY USING INDEX on a unique not-null index, or REPLICA IDENTITY FULL as a slow last resort.",
+        sql: top(r, 20).map((x) => `-- ${x.table}: add a primary key, or as a last resort
+ALTER TABLE ${x.table} REPLICA IDENTITY FULL;`).join("\n"),
+        evidence: top(r)
       };
     }
   },
@@ -2427,9 +2790,9 @@ var CHECKS_B = [
     uses: ["r_slots"],
     run: ({ rows: rows3, setting: setting2 }) => {
       const max = num2(setting2("max_replication_slots"));
-      const n = rows3("r_slots").length;
-      if (!max || n < 0.8 * max) return null;
-      return { severity: "warning", title: `${n} of ${max} replication slots in use`, why: "At the limit, new replicas and logical subscriptions fail to start.", fix: "Drop unused slots or raise max_replication_slots (needs a restart)." };
+      const n2 = rows3("r_slots").length;
+      if (!max || n2 < 0.8 * max) return null;
+      return { severity: "warning", title: `${n2} of ${max} replication slots in use`, why: "At the limit, new replicas and logical subscriptions fail to start.", fix: "Drop unused slots or raise max_replication_slots (needs a restart)." };
     }
   },
   {
@@ -2506,7 +2869,7 @@ var CHECKS_B = [
         severity: r.some((x) => num2(x.dead_pct) > 50) ? "critical" : "warning",
         title: `${r.length} ${pl(r.length, "table has", "tables have")} more than 20% dead rows`,
         why: "Dead rows waste disk and slow scans; autovacuum isn't keeping up.",
-        fix: "Remove vacuum blockers, lower autovacuum_vacuum_scale_factor on hot tables (e.g. 0.02), run VACUUM (VERBOSE).",
+        fix: "Remove vacuum blockers, lower autovacuum_vacuum_scale_factor on hot tables (e.g. 0.02), run VACUUM (VERBOSE)." + managedNote(r),
         evidence: top(r)
       };
     }
@@ -2518,7 +2881,7 @@ var CHECKS_B = [
     looks: "The autovacuum setting.",
     flags: "Critical when off.",
     uses: ["cfg_safety"],
-    run: ({ setting: setting2 }) => setting2("autovacuum") === "off" ? { severity: "critical", title: "Autovacuum is disabled", why: "Dead rows and XID age grow unchecked until writes halt.", fix: "Set autovacuum = on and vacuum the largest tables." } : null
+    run: ({ setting: setting2 }) => setting2("autovacuum") === "off" ? { severity: "critical", title: "Autovacuum is disabled", why: "Nothing cleans up dead rows or updates statistics, so tables bloat and plans degrade. Postgres still starts emergency anti-wraparound vacuums, but only when a table is close to the limit, and those run at the worst time.", fix: "Set autovacuum = on (a reload is enough), then vacuum the largest tables." } : null
   },
   {
     id: "vacuum.never_vacuumed",
@@ -2533,7 +2896,7 @@ var CHECKS_B = [
         severity: "warning",
         title: `${r.length} busy ${pl(r.length, "table has", "tables have")} never been vacuumed`,
         why: "Autovacuum isn't reaching them, so dead rows and freeze debt accumulate.",
-        fix: "Check autovacuum workers and per-table settings; run VACUUM (ANALYZE) manually.",
+        fix: "Check autovacuum workers and per-table settings; run VACUUM (ANALYZE) manually." + managedNote(r),
         evidence: top(r)
       } : null;
     }
@@ -2551,7 +2914,7 @@ var CHECKS_B = [
       return {
         severity: r.some((x) => num2(x.pct) >= 95) ? "critical" : "warning",
         title: `${r.length} ${pl(r.length, "table is", "tables are")} close to a forced anti-wraparound vacuum`,
-        why: "Emergency vacuums run regardless of load and can't be cancelled.",
+        why: "Emergency vacuums start whatever the load, and unlike a normal autovacuum they do not step aside when another session needs a conflicting lock.",
         fix: "Run VACUUM (FREEZE) on them in a quiet period, and clear whatever blocks vacuum.",
         evidence: top(r)
       };
@@ -2684,6 +3047,38 @@ var CHECKS_B = [
     } : null
   },
   {
+    id: "config.collation_mismatch",
+    section: "config",
+    title: "Text indexes match the collation library",
+    looks: "Whether the collation version recorded for this database differs from the version the operating system reports now (PostgreSQL 15+).",
+    flags: "Warning on a mismatch; critical when a unique or primary-key index is affected, since it can then accept duplicates.",
+    uses: ["cfg_collation", "i_collation"],
+    run: ({ rows: rows3, ctx }) => {
+      if (ctx.version < 15e4) return null;
+      const c = rows3("cfg_collation")[0];
+      if (!c || !c.recorded || !c.actual || c.recorded === c.actual) return null;
+      const isU = (x) => x.unique === true || x.unique === "t";
+      const idx = [...rows3("i_collation")].sort((a, b) => Number(isU(b)) - Number(isU(a)) || num2(b.bytes) - num2(a.bytes));
+      const unique = idx.some(isU);
+      const name = String(c.database).replace(/"/g, '""');
+      return {
+        severity: unique ? "critical" : "warning",
+        title: `The collation library changed (${c.recorded} to ${c.actual}); ${num2(c.indexes).toLocaleString()} text ${pl(num2(c.indexes), "index may", "indexes may")} be out of order`,
+        why: "This happens after an operating system or Docker image upgrade, or after restoring onto a different host. The new library can sort strings differently than when each index was built. An index that is out of order can return wrong results, miss rows, and let a unique index accept duplicates, without any error.",
+        fix: "Rebuild the affected indexes, then record the new version. REINDEX ... CONCURRENTLY does not block writes. Do the unique and primary-key indexes first. If you cannot rebuild yet, nothing is lost by waiting, but do not trust ORDER BY or range scans on text columns in the meantime.",
+        sql: `-- 1. rebuild each affected index without blocking writes: unique and primary-key indexes first, then the largest
+${top(idx, 25).map((x) => `REINDEX INDEX CONCURRENTLY ${x.index};`).join("\n")}
+${num2(c.indexes) > 25 ? `-- ...and ${num2(c.indexes) - 25} more. To rebuild all user indexes in this database:
+` : "-- or all user indexes in one statement:\n"}REINDEX (VERBOSE) DATABASE CONCURRENTLY "${name}";
+
+-- 2. only after the rebuild finishes, record the new version so this warning goes away
+ALTER DATABASE "${name}" REFRESH COLLATION VERSION;
+`,
+        evidence: { database: c.database, recorded: c.recorded, actual: c.actual, indexes: top(idx, 20) }
+      };
+    }
+  },
+  {
     id: "config.version_supported",
     section: "config",
     title: "PostgreSQL version is supported",
@@ -2697,6 +3092,14 @@ var CHECKS_B = [
       if (!s.date || s.daysLeft === null) return null;
       if (s.daysLeft < 0) return { severity: "critical", title: `PostgreSQL ${s.major} reached end of life on ${s.date}`, why: "It no longer receives security or bug fixes.", fix: `Plan an upgrade to a supported major version (17 or 18).`, evidence: v };
       if (s.daysLeft <= 180) return { severity: "warning", title: `PostgreSQL ${s.major} reaches end of life in ${s.daysLeft} days (${s.date})`, why: "After that date it gets no security fixes.", fix: "Schedule the upgrade now; major upgrades need testing.", evidence: v };
+      if (s.daysLeft <= 540) return {
+        severity: "info",
+        title: `Time to plan the upgrade: PostgreSQL ${s.major} is supported until ${s.date} (${s.daysLeft} days)`,
+        why: "A major upgrade takes planning: extensions must exist for the new version, applications need testing, and the upgrade itself needs a maintenance window or a logical-replication cutover. Starting about a year ahead leaves room for a rehearsal.",
+        fix: `Pick the newest major version your host offers (${s.major + 1} is the next). Rehearse on a restored copy, then upgrade: pg_upgrade (add --check first, and --link to be fast), a logical-replication cutover for near-zero downtime, or your provider's upgrade button. Run ANALYZE afterwards, because statistics are not carried over by pg_upgrade.`,
+        sql: "-- what must exist for the new version\nselect extname, extversion from pg_extension order by 1;\n-- data types and objects that block an upgrade are reported by: pg_upgrade --check",
+        evidence: v
+      };
       return { note: `PostgreSQL ${s.major} is supported until ${s.date}.` };
     }
   },
@@ -2713,25 +3116,35 @@ var CHECKS_B = [
   {
     id: "logs.slow_queries_not_logged",
     section: "logs",
-    title: "Slow queries are logged",
-    looks: "The log_min_duration_statement setting.",
-    flags: "Info when -1 (off).",
+    title: "Slow queries leave a trace",
+    looks: "Whether anything records which queries are slow: pg_stat_statements, or slow-query logging.",
+    flags: "Info only when both are missing (pg_stat_statements is not installed and log_min_duration_statement = -1). With pg_stat_statements installed it already keeps each statement's mean and slowest time, so it is not flagged.",
     uses: ["l_settings"],
-    run: ({ setting: setting2 }) => setting2("log_min_duration_statement") === "-1" ? {
-      severity: "info",
-      title: "Slow queries aren't logged (log_min_duration_statement = -1)",
-      why: "One-off slow statements never show up in aggregate statistics.",
-      fix: "Set it to a threshold such as 1000 ms and review logs with pgBadger or your provider's viewer."
-    } : null
+    run: ({ d, setting: setting2 }) => {
+      if (setting2("log_min_duration_statement") !== "-1" || !d.q_total?.note) return null;
+      return {
+        severity: "info",
+        title: "Nothing records which queries are slow",
+        why: "pg_stat_statements is not installed and slow-query logging is off, so a query that takes ten seconds leaves no trace. When something is slow, there is nothing to look at afterwards.",
+        fix: "Easiest: install pg_stat_statements, which keeps the count, mean and slowest time of every statement (add it to shared_preload_libraries, restart, then CREATE EXTENSION). Or log every statement slower than one second. On a managed host, set log_min_duration_statement in the provider's parameter settings instead of running ALTER SYSTEM.",
+        sql: "-- log statements slower than 1 second (self-managed servers)\nALTER SYSTEM SET log_min_duration_statement = '1000';\nSELECT pg_reload_conf();\n\n-- or, better, keep per-statement statistics\nCREATE EXTENSION IF NOT EXISTS pg_stat_statements;  -- after adding it to shared_preload_libraries and restarting\n"
+      };
+    }
   },
   {
     id: "logs.track_io_timing_off",
     section: "logs",
     title: "I/O timing is recorded",
-    looks: "The track_io_timing setting.",
-    flags: "Info when off.",
+    looks: "The track_io_timing setting, when pg_stat_statements is installed.",
+    flags: "Info when it is off and pg_stat_statements is installed.",
     uses: ["cfg_key"],
-    run: ({ setting: setting2 }) => setting2("track_io_timing") === "off" ? { severity: "info", title: "track_io_timing is off", why: "Query I/O time can't be attributed, so disk-bound problems are harder to diagnose.", fix: "Set track_io_timing = on (small overhead on modern hardware)." } : null
+    run: ({ d, setting: setting2 }) => setting2("track_io_timing") === "off" && !d.q_total?.note ? {
+      severity: "info",
+      title: "Per-query disk time is blank because track_io_timing is off",
+      why: "pg_stat_statements can say how much of each query's time went to reading and writing disk, and EXPLAIN (ANALYZE, BUFFERS) shows it per step, but only while track_io_timing is on. Today that column is empty, so you cannot tell a disk-bound query from a CPU-bound one.",
+      fix: "Turn it on. The cost is a clock read around each disk read, which is small on current hardware. Run pg_test_timing if the server is unusual.",
+      sql: "ALTER SYSTEM SET track_io_timing = on;\nSELECT pg_reload_conf();  -- no restart needed"
+    } : null
   },
   {
     id: "logs.deadlocks",
@@ -2741,10 +3154,10 @@ var CHECKS_B = [
     flags: "Info for any; warning at 10+.",
     uses: ["l_db"],
     run: ({ rows: rows3 }) => {
-      const n = num2(rows3("l_db")[0]?.deadlocks);
-      return n > 0 ? {
-        severity: n >= 10 ? "warning" : "info",
-        title: `${n} ${pl(n, "deadlock", "deadlocks")} since the stats reset`,
+      const n2 = num2(rows3("l_db")[0]?.deadlocks);
+      return n2 > 0 ? {
+        severity: n2 >= 10 ? "warning" : "info",
+        title: `${n2} ${pl(n2, "deadlock", "deadlocks")} since the stats reset`,
         why: "Each one aborts a transaction.",
         fix: "Take locks in a consistent order across code paths, and keep transactions short."
       } : null;
@@ -2838,7 +3251,7 @@ var CHECKS_B = [
         const vols = new Map(String(r.fn_vols ?? "").split(",").filter(Boolean).map((x) => [x.slice(0, x.lastIndexOf(":")), x.slice(x.lastIndexOf(":") + 1)]));
         let text = String(r.expr ?? "");
         for (let i = 0; i < 4; i++) text = text.replace(wrapped, " ");
-        const names = [...new Set([...text.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)].map((m) => m[1]).filter((n) => ["s", "v"].includes(vols.get(n) ?? "i") && !cheap.has(n)))];
+        const names = [...new Set([...text.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)].map((m) => m[1]).filter((n2) => ["s", "v"].includes(vols.get(n2) ?? "i") && !cheap.has(n2)))];
         return names.length ? [{ table: r.table, policy: r.policy, cmd: r.cmd, est_rows: r.est_rows, functions: names.join(", ") }] : [];
       });
       if (!hits.length) return null;
@@ -2947,6 +3360,49 @@ var CHECKS_B = [
         fix: "ALTER TABLE ... ENABLE ROW LEVEL SECURITY and add policies, or revoke access from anon.",
         evidence: top(r)
       } : null;
+    }
+  },
+  {
+    id: "security.public_grants",
+    section: "security",
+    title: "Nothing is open to every role",
+    looks: "Tables, views and materialized views the PUBLIC pseudo-role can read, with row-level security off.",
+    flags: "Critical when PUBLIC can write; warning when it can only read (that can be intended for reference data).",
+    uses: ["s_public_grants"],
+    run: ({ rows: rows3 }) => {
+      const r = rows3("s_public_grants");
+      if (!r.length) return null;
+      const write = r.filter((x) => x.public_write === true || x.public_write === "t");
+      return {
+        severity: write.length ? "critical" : "warning",
+        title: `${r.length} ${pl(r.length, "relation is", "relations are")} readable by every role${write.length ? `, ${write.length} also writable` : ""}`,
+        why: "A grant to PUBLIC reaches every login on the server, including roles created later and any application role. One leaked low-privilege login can then read, and sometimes change, this data.",
+        fix: "REVOKE ALL ON the relation FROM PUBLIC, then GRANT only to the roles that need it. Add row-level security where several tenants share a table.",
+        sql: top(r, 20).map((x) => `REVOKE ALL ON ${x.table} FROM PUBLIC;`).join("\n"),
+        evidence: top(r)
+      };
+    }
+  },
+  {
+    id: "security.views_bypass_rls",
+    section: "security",
+    title: "Views respect row-level security",
+    looks: "Views owned by a superuser or BYPASSRLS role that read tables with row-level security (PostgreSQL 15+).",
+    flags: "Critical when PUBLIC or anon can read the view; warning otherwise.",
+    uses: ["s_views_rls"],
+    run: ({ rows: rows3, ctx }) => {
+      if (ctx.version < 15e4) return null;
+      const r = rows3("s_views_rls");
+      if (!r.length) return null;
+      const open = r.filter((x) => x.open_to_all === true || x.open_to_all === "t");
+      return {
+        severity: open.length ? "critical" : "warning",
+        title: `${r.length} ${pl(r.length, "view skips", "views skip")} row-level security${open.length ? `, ${open.length} readable by PUBLIC or anon` : ""}`,
+        why: "A view runs with its owner's rights. When the owner bypasses row-level security, everyone who can read the view sees every row, whatever the table's policies say.",
+        fix: "ALTER VIEW ... SET (security_invoker = true) so the caller's rights apply, or change the view's owner to a role without BYPASSRLS. After the change callers need their own privileges on the underlying tables, so grant those first or the view stops working for them.",
+        sql: top(r, 20).map((x) => `ALTER VIEW ${x.view} SET (security_invoker = true);`).join("\n"),
+        evidence: top(r)
+      };
     }
   },
   {
@@ -3063,9 +3519,9 @@ var CHECKS_C = [
     uses: ["bk_archiving"],
     run: ({ rows: rows3 }) => {
       const a = rows3("bk_archiving")[0];
-      const n = num3(a?.segments_behind);
-      if (!a || a.segments_behind === null || n < 10) return null;
-      return { severity: n >= 100 ? "critical" : "warning", title: `${n} WAL segments are waiting to be archived`, why: "A growing backlog fills pg_wal and widens the data you'd lose. If it fills the disk, the server shuts down.", fix: "Check the archive command's output and destination, and monitor pg_stat_archiver.", evidence: a };
+      const n2 = num3(a?.segments_behind);
+      if (!a || a.segments_behind === null || n2 < 10) return null;
+      return { severity: n2 >= 100 ? "critical" : "warning", title: `${n2} WAL segments are waiting to be archived`, why: "A growing backlog fills pg_wal and widens the data you'd lose. If it fills the disk, the server shuts down.", fix: "Check the archive command's output and destination, and monitor pg_stat_archiver.", evidence: a };
     }
   },
   {
@@ -3138,7 +3594,7 @@ var CHECKS_C = [
 
 // src/checks_d.ts
 var num4 = (v) => Number(v ?? 0);
-var gb = (n) => n >= GB ? `${(n / GB).toFixed(n >= 10 * GB ? 0 : 1)} GB` : `${Math.round(n / 1024 ** 2)} MB`;
+var gb = (n2) => n2 >= GB ? `${(n2 / GB).toFixed(n2 >= 10 * GB ? 0 : 1)} GB` : `${Math.round(n2 / 1024 ** 2)} MB`;
 var HOUR_MS_WINDOW = 1800;
 var UP = {
   supabase: "In the Supabase dashboard, open Project Settings, then Compute and Disk, and pick a larger compute size.",
@@ -3153,8 +3609,8 @@ var OUT = {
 var provider = (x) => x.ctx.profile.id in UP ? x.ctx.profile.id : "generic";
 function waitShare(x, type) {
   const active = Math.max(0, num4(x.rows("c_limits")[0]?.active) - 1);
-  const n = x.rows("c_waits").filter((r) => r.type === type).reduce((a, r) => a + num4(r.sessions), 0);
-  return { share: active ? n / active : 0, active, n };
+  const n2 = x.rows("c_waits").filter((r) => r.type === type).reduce((a, r) => a + num4(r.sessions), 0);
+  return { share: active ? n2 / active : 0, active, n: n2 };
 }
 var CHECKS_D = [
   {
@@ -3293,7 +3749,7 @@ var CHECKS_D = [
         severity: "info",
         title: `All ${num4(w.max_workers)} autovacuum ${pl(num4(w.max_workers), "worker is", "workers are")} busy right now`,
         why: "When every worker is occupied, other tables wait for their turn. It's a snapshot, but if it keeps showing, cleanup is falling behind the write rate.",
-        fix: "Tune first: raise autovacuum_max_workers (restart needed) and autovacuum_vacuum_cost_limit, and lower the scale factor on the biggest tables. If vacuum is still I/O-bound after that, storage is the limit.",
+        fix: "Tune first: the workers share one cost budget, so adding workers alone makes each slower. Raise autovacuum_vacuum_cost_limit (or lower autovacuum_vacuum_cost_delay) first, and lower the scale factor on the biggest tables so each vacuum is smaller. Add workers (restart needed) only if tables are still waiting. If vacuum is I/O-bound after that, storage is the limit.",
         evidence: w
       };
     }
@@ -3490,7 +3946,7 @@ var CHECKS_D = [
       const r = x.rows("r_syncstandby")[0];
       const names = String(r?.names ?? "").trim();
       if (!r || !names || num4(r.connected) > 0) return null;
-      if (x.ctx.profile.internalSyncStandbys.some((n) => names === n || names.includes(n))) return { note: `synchronous_standby_names is "${names}", which is the provider's own replication machinery, not a standby you run.` };
+      if (x.ctx.profile.internalSyncStandbys.some((n2) => names === n2 || names.includes(n2))) return { note: `synchronous_standby_names is "${names}", which is the provider's own replication machinery, not a standby you run.` };
       return {
         severity: "critical",
         title: "Synchronous replication is on, but no synchronous standby is connected",
@@ -3528,13 +3984,13 @@ var CHECKS_D = [
     flags: "Info at 5 or more; warning at 20 or more, or when they are hours old with keepalives at the OS default.",
     uses: ["c_stale"],
     run: (x) => {
-      const rows3 = x.rows("c_stale"), n = rows3.reduce((a, r) => a + num4(r.sessions), 0), oldest = Math.max(0, ...rows3.map((r) => num4(r.oldest_idle_s)));
-      if (n < 5) return null;
+      const rows3 = x.rows("c_stale"), n2 = rows3.reduce((a, r) => a + num4(r.sessions), 0), oldest = Math.max(0, ...rows3.map((r) => num4(r.oldest_idle_s)));
+      if (n2 < 5) return null;
       const set = (name) => x.rows("c_timeouts").find((r) => r.name === name)?.setting;
       const osDefault = String(set("tcp_keepalives_idle") ?? "0") === "0";
       return {
-        severity: n >= 20 || osDefault && oldest >= 4 * 3600 ? "warning" : "info",
-        title: `${n} connections have been idle for over 30 minutes (longest ${oldest >= 86400 ? Math.round(oldest / 86400) + " days" : Math.round(oldest / 3600) + " hours"})`,
+        severity: n2 >= 20 || osDefault && oldest >= 4 * 3600 ? "warning" : "info",
+        title: `${n2} connections have been idle for over 30 minutes (longest ${oldest >= 86400 ? Math.round(oldest / 86400) + " days" : Math.round(oldest / 3600) + " hours"})`,
         why: "Idle is normal for a connection pool, but a client that crashed or lost its network leaves a session that looks identical. Postgres only notices when the operating system's keepalive fires, which defaults to two hours or more. Until then each one holds a connection slot and memory.",
         fix: "First check that they're dead, not pooled on purpose: compare with the application's pool size. Then make dead peers drop quickly: set tcp_keepalives_idle = 60, tcp_keepalives_interval = 10 and tcp_keepalives_count = 6, and on PostgreSQL 14+ set client_connection_check_interval = '10s' so running queries stop when the client has gone. Set your pool's idle timeout below the firewall's. idle_session_timeout (PostgreSQL 14+) also works, but it closes healthy idle connections too, so use it only if your clients reconnect cleanly.",
         sql: "-- self-managed servers (managed providers: set these in the dashboard's database settings)\nALTER SYSTEM SET tcp_keepalives_idle = 60;\nALTER SYSTEM SET tcp_keepalives_interval = 10;\nALTER SYSTEM SET tcp_keepalives_count = 6;\nALTER SYSTEM SET client_connection_check_interval = '10s';  -- PostgreSQL 14+\nSELECT pg_reload_conf();\n",
@@ -3583,7 +4039,7 @@ DROP INDEX CONCURRENTLY IF EXISTS ${t}.${qi(String(x.redundant))};`] : [];
     const t = schemaOf(x.table);
     const names = String(x.indexes ?? "").split(", ").filter(Boolean);
     return t && names.length > 1 ? [`-- keeping ${one(names[0])}; if a drop fails, that index backs a constraint, so keep it and drop the other
-${names.slice(1).map((n) => `DROP INDEX CONCURRENTLY IF EXISTS ${t}.${qi(n)};`).join("\n")}`] : [];
+${names.slice(1).map((n2) => `DROP INDEX CONCURRENTLY IF EXISTS ${t}.${qi(n2)};`).join("\n")}`] : [];
   }),
   "indexes.fk_without_index": (r) => r.flatMap((x) => {
     const t = rel(x.table);
@@ -3621,7 +4077,7 @@ var DEFAULT = { critical: "now", warning: "next", info: "watch" };
 var SEV = ["critical", "warning", "info"];
 var num5 = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
 var lc = (t) => t.charAt(0).toLowerCase() + t.slice(1);
-var fmtN = (n) => Math.round(n).toLocaleString("en-US");
+var fmtN = (n2) => Math.round(n2).toLocaleString("en-US");
 var span = (s) => s < 7200 ? `${Math.max(1, Math.round(s / 60))} minutes` : s < 172800 ? `${Math.round(s / 3600)} hours` : `${Math.round(s / 86400)} days`;
 var esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function mentions(sql, table) {
@@ -3835,25 +4291,30 @@ function sortFindings(f) {
 var groups = (fs) => PRIORITIES.map((p) => ({ p, label: PRIORITY_LABEL[p], items: fs.filter((f) => (f.priority ?? "watch") === p) })).filter((g) => g.items.length);
 var DOT = { critical: "\u{1F534}", warning: "\u{1F7E0}", info: "\u{1F535}" };
 var STATE = { passed: "\u2705 Passed", flagged: "\u26A0\uFE0F Flagged", skipped: "\u2796 Skipped", na: "\xB7 N/A" };
-var esc2 = (v, n = 120) => String(v ?? "").replace(/\|/g, "\\|").replace(/\s+/g, " ").slice(0, n);
+var esc2 = (v, n2 = 120) => String(v ?? "").replace(/\|/g, "\\|").replace(/\s+/g, " ").slice(0, n2);
 function toMarkdown(findings, datasets = [], meta = {}) {
   const sorted = sortFindings(findings);
-  const n = (s) => findings.filter((f) => f.severity === s).length;
+  const n2 = (s) => findings.filter((f) => f.severity === s).length;
   const active = (meta.checks ?? []).filter((c) => c.status !== "na");
   const passed = active.filter((c) => c.status === "passed").length;
   const when2 = meta.scannedAt ? new Date(meta.scannedAt).toISOString().replace("T", " ").slice(0, 16) + " UTC" : "";
   const out2 = ["# Postgres health report", ""];
   const facts = [meta.version && `**Server:** ${meta.version}${meta.provider && meta.provider !== "generic" ? ` (${meta.provider})` : ""}`, when2 && `**Scanned:** ${when2}`].filter(Boolean);
   if (facts.length) out2.push(facts.join("  \xB7  "), "");
-  out2.push("## Summary", "", "| Critical | Warning | Info | Checks passed |", "|:-:|:-:|:-:|:-:|", `| ${n("critical")} | ${n("warning")} | ${n("info")} | ${active.length ? `${passed} / ${active.length}` : "-"} |`, "");
+  out2.push("## Summary", "", "| Critical | Warning | Info | Checks passed |", "|:-:|:-:|:-:|:-:|", `| ${n2("critical")} | ${n2("warning")} | ${n2("info")} | ${active.length ? `${passed} / ${active.length}` : "-"} |`, "");
   out2.push(`## Findings (${findings.length})`, "");
   if (!sorted.length) out2.push("No problems found. \u2705", "");
   for (const g of groups(sorted)) {
     out2.push(`### ${g.label}`, "");
     for (const f of g.items) {
-      out2.push(`#### ${DOT[f.severity]} ${f.title}`, "", `**Severity:** ${f.severity}  \xB7  **Area:** ${f.category}`, "", ...f.note ? [`**First:** ${f.note}`, ""] : [], `**Why it matters:** ${f.why}`, "", `**How to fix:** ${f.fix}`, "", ...f.sql ? ["```sql", f.sql.trimEnd(), "```", ""] : []);
-      if (f.evidence) out2.push("<details><summary>Evidence</summary>", "", "```json", JSON.stringify(f.evidence, null, 2), "```", "", "</details>", "");
+      out2.push(`#### ${DOT[f.severity]} ${f.title}`, "", `**Severity:** ${f.severity}  \xB7  **Area:** ${f.category}`, "", ...f.note ? [`**First:** ${f.note}`, ""] : [], `**Why it matters:** ${f.why}`, "", `**How to fix:** ${f.fix}`, "", ...f.sql && !meta.brief ? ["```sql", f.sql.trimEnd(), "```", ""] : []);
+      if (f.evidence && !meta.brief) out2.push("<details><summary>Evidence</summary>", "", "```json", JSON.stringify(f.evidence, null, 2), "```", "", "</details>", "");
     }
+  }
+  if (meta.brief) {
+    const flagged = active.filter((c) => c.status === "flagged").length, skipped = active.filter((c) => c.status === "skipped").length;
+    out2.push(`${passed} of ${active.length} checks passed, ${flagged} flagged, ${skipped} skipped. Evidence, fix SQL and every data table are in the saved checkup.json: \`npx pg-checkup show checkup.json\`.`, "", "---", "*Generated by pg-checkup. Read-only checks; no table contents were read.*", "");
+    return out2.join("\n");
   }
   if (active.length) {
     out2.push("## All checks", "", "| Result | Area | Check |", "|---|---|---|");
@@ -3931,7 +4392,9 @@ async function takeSnapshot(connectionString, opts = {}) {
   try {
     const provider3 = opts.provider ?? providerIdFromUrl(connectionString);
     const p = profileFor(provider3);
-    requireMonitoringRole(roleInfo((await q(roleSql(p)))[0]), opts.allowPrivilegedRole);
+    const role = roleInfo((await q(roleSql(p)))[0]);
+    if (opts.checkRole) await opts.checkRole(role);
+    else requireMonitoringRole(role, opts.allowPrivilegedRole);
     const [srv] = await q(`select current_setting('server_version_num')::int as n, version() as v, current_database() as db, pg_encoding_to_char(encoding) as enc, datcollate as collate, datctype as ctype from pg_database where datname = current_database()`);
     const objects = {};
     const qs = queries(p);
@@ -3950,7 +4413,7 @@ async function takeSnapshot(connectionString, opts = {}) {
     await db.end();
   }
 }
-var major = (n) => Math.floor(n / 1e4);
+var major = (n2) => Math.floor(n2 / 1e4);
 var host = (s) => s.hosting ?? (s.provider === "generic" ? "a self-managed or unrecognised host" : s.provider);
 function diffSnapshots(before, after) {
   const out2 = [];
@@ -4096,6 +4559,37 @@ function unavailableOrCapped(b) {
   const d = b.datasets.find((d2) => d2.id === "v_dead");
   return !d || Boolean(d.error || d.note || d.capped);
 }
+var SIZE_LIMIT = 50;
+function tableChanges(a, b) {
+  const read = (x) => {
+    const d = x.datasets.find((d2) => d2.id === "t_size");
+    return d && !d.error && d.rows ? d.rows.filter((r) => r.managed !== true) : null;
+  };
+  const ra = read(a), rb = read(b);
+  const ma = new Map((ra ?? []).map((r) => [String(r.table), r])), mb = new Map((rb ?? []).map((r) => [String(r.table), r]));
+  const item = (r) => ({ table: String(r.table), bytes: num6(r.total_bytes), rows: num6(r.live_rows) });
+  const full = Boolean(ra && rb && ra.length < SIZE_LIMIT && rb.length < SIZE_LIMIT);
+  const grew = [];
+  for (const [t, y] of mb) {
+    const x = ma.get(t);
+    const xb = x ? num6(x.total_bytes) : null, yb = num6(y.total_bytes);
+    if (x && xb !== null && yb !== null && yb !== xb) grew.push({ table: t, before: xb, after: yb, rowsBefore: num6(x.live_rows), rowsAfter: num6(y.live_rows) });
+  }
+  grew.sort((p, q) => Math.abs(q.after - q.before) - Math.abs(p.after - p.before));
+  return {
+    added: full ? [...mb].filter(([t]) => !ma.has(t)).map(([, r]) => item(r)) : null,
+    removed: full ? [...ma].filter(([t]) => !mb.has(t)).map(([, r]) => item(r)) : null,
+    grew: grew.slice(0, 5),
+    countBefore: ra && ra.length < SIZE_LIMIT ? ra.length : null,
+    countAfter: rb && rb.length < SIZE_LIMIT ? rb.length : null
+  };
+}
+function deadTotals(a, b) {
+  const sum = (x) => unavailableOrCapped(x) ? null : rows2(x, "v_dead").reduce((n2, r) => n2 + (num6(r.dead_rows) ?? 0), 0);
+  const cnt = (x) => unavailableOrCapped(x) ? null : rows2(x, "v_dead").length;
+  const before = sum(a), after = sum(b);
+  return { before, after, tablesBefore: cnt(a), tablesAfter: cnt(b), complete: before !== null && after !== null };
+}
 function compareCheckups(a, b) {
   const was = new Map(a.findings.map((f) => [f.id, f])), now = new Map(b.findings.map((f) => [f.id, f]));
   const passed = new Set(b.checks.filter((c) => c.status === "passed").map((c) => c.id));
@@ -4108,9 +4602,10 @@ function compareCheckups(a, b) {
   const numbers = [.../* @__PURE__ */ new Set([...vb.keys(), ...va.keys()])].filter((l) => l !== "Uptime").map((label) => {
     const x = vb.get(label), y = va.get(label);
     return { label, before: num6(x?.value), after: num6(y?.value), kind: (y ?? x)?.kind, better: BETTER[label] ?? null };
-  }).filter((n) => n.before !== null || n.after !== null);
+  }).filter((n2) => n2.before !== null || n2.after !== null);
   const named = /* @__PURE__ */ new Set();
   for (const f of [...a.findings, ...b.findings]) for (const e of Array.isArray(f.evidence) ? f.evidence : f.evidence ? [f.evidence] : []) if (typeof e.table === "string") named.add(e.table);
+  for (const r of rows2(b.bundle, "v_dead").slice(0, 3)) named.add(String(r.table));
   const deadB = new Map(rows2(a.bundle, "v_dead").map((r) => [String(r.table), r])), deadA = new Map(rows2(b.bundle, "v_dead").map((r) => [String(r.table), r]));
   const cappedB = unavailableOrCapped(a.bundle), cappedA = unavailableOrCapped(b.bundle);
   const dead = (m, capped, t, key) => m.has(t) ? num6(m.get(t)[key]) : capped ? null : 0;
@@ -4146,24 +4641,26 @@ function compareCheckups(a, b) {
     worse,
     numbers,
     tables,
+    tableChanges: tableChanges(a.bundle, b.bundle),
+    deadRows: deadTotals(a.bundle, b.bundle),
     regression: [...added, ...worse].some((f) => f.severity !== "info"),
     limits
   };
 }
-var fmtN2 = (n, kind) => {
-  if (n === null) return "\u2013";
+var fmtN2 = (n2, kind) => {
+  if (n2 === null) return "\u2013";
   if (kind === "bytes") {
     const u = ["B", "KB", "MB", "GB", "TB"];
-    let i = 0, v = n;
+    let i = 0, v = n2;
     while (v >= 1024 && i < u.length - 1) {
       v /= 1024;
       i++;
     }
     return `${v < 10 && i ? v.toFixed(1) : Math.round(v)} ${u[i]}`;
   }
-  if (kind === "pct") return `${Math.round(n * 10) / 10}%`;
-  if (kind === "secs") return n < 7200 ? `${Math.round(n / 60)} min` : n < 172800 ? `${Math.round(n / 3600)} h` : `${Math.round(n / 86400)} d`;
-  return Math.round(n).toLocaleString("en-US");
+  if (kind === "pct") return `${Math.round(n2 * 10) / 10}%`;
+  if (kind === "secs") return n2 < 7200 ? `${Math.round(n2 / 60)} min` : n2 < 172800 ? `${Math.round(n2 / 3600)} h` : `${Math.round(n2 / 86400)} d`;
+  return Math.round(n2).toLocaleString("en-US");
 };
 var when = (iso) => iso.replace("T", " ").slice(0, 16) + " UTC";
 var span2 = (h) => h < 1 ? `${Math.round(h * 60)} minutes` : h < 48 ? `${Math.round(h)} hours` : `${Math.round(h / 24)} days`;
@@ -4192,11 +4689,19 @@ function checkupComparisonText(c) {
     const dir = moved(t.deadBefore, t.deadAfter) ? t.deadAfter < t.deadBefore ? "lower" : "higher" : "";
     line(`Dead rows, ${t.table}`.slice(0, w - 1), fmtN2(t.deadBefore), fmtN2(t.deadAfter), dir);
   }
-  for (const n of c.numbers) {
-    const changed = moved(n.before, n.after) && fmtN2(n.before, n.kind) !== fmtN2(n.after, n.kind);
-    const dir = changed ? n.after < n.before ? "lower" : "higher" : "";
-    const verdict2 = changed && n.better ? dir === n.better ? "better" : "worse" : dir;
-    line(n.label.slice(0, w - 1), fmtN2(n.before, n.kind), fmtN2(n.after, n.kind), verdict2);
+  for (const n2 of c.numbers) {
+    const changed = moved(n2.before, n2.after) && fmtN2(n2.before, n2.kind) !== fmtN2(n2.after, n2.kind);
+    const dir = changed ? n2.after < n2.before ? "lower" : "higher" : "";
+    const verdict2 = changed && n2.better ? dir === n2.better ? "better" : "worse" : dir;
+    line(n2.label.slice(0, w - 1), fmtN2(n2.before, n2.kind), fmtN2(n2.after, n2.kind), verdict2);
+  }
+  const tc = c.tableChanges;
+  if (c.deadRows.complete) L.push("", `Dead rows in total: ${fmtN2(c.deadRows.before)} before, ${fmtN2(c.deadRows.after)} after (${c.deadRows.tablesAfter} tables with dead rows).`);
+  if (tc.added?.length || tc.removed?.length || tc.grew.length) {
+    L.push("", "TABLES");
+    for (const t of tc.added ?? []) L.push(`+ ${t.table}  new, ${fmtN2(t.bytes, "bytes")}, ${fmtN2(t.rows)} rows`);
+    for (const t of tc.removed ?? []) L.push(`- ${t.table}  dropped`);
+    for (const t of tc.grew) L.push(`\xB7 ${t.table}  ${fmtN2(t.before, "bytes")} to ${fmtN2(t.after, "bytes")}`);
   }
   L.push("");
   for (const l of c.limits) L.push(l);
@@ -4215,13 +4720,13 @@ var integer = (lo, hi) => (v) => {
   return v;
 };
 function connection(c) {
-  return c.argument("[connection]", "a postgres:// URL; otherwise the flags, PG* variables or ./.env are used").option("-h, --host <host>", "database server host").option("-p, --port <port>", "database server port", integer(1, 65535)).option("-U, --user <user>", "database user name").option("-d, --dbname <dbname>", "database name").option("--service <name>", "connection service from ~/.pg_service.conf").option("--sslmode <mode>", "disable, allow, prefer, require, verify-ca or verify-full").option("-W, --password", "always prompt for the password").option("-w, --no-password", "never prompt for the password").addOption(new Option("--provider <provider>", "override host detection, e.g. behind a tunnel").choices(PROVIDERS2)).option("--allow-privileged-role", "proceed on a remote database with a login that can read tables");
+  return c.argument("[connection]", "a postgres:// URL; otherwise the flags, PG* variables or ./.env are used").option("-h, --host <host>", "database server host").option("-p, --port <port>", "database server port", integer(1, 65535)).option("-U, --user <user>", "database user name").option("-d, --dbname <dbname>", "database name").option("--service <name>", "connection service from ~/.pg_service.conf").option("--sslmode <mode>", "disable, allow, prefer, require, verify-ca or verify-full").option("-W, --password", "always prompt for the password").option("-w, --no-password", "never prompt for the password").addOption(new Option("--provider <provider>", "override host detection, e.g. behind a tunnel").choices(PROVIDERS2)).option("--require-reader-role", "stop (exit 3) instead of warning when the login can read tables or is a superuser").option("--allow-privileged-role", "no longer needed: a privileged login only warns. Kept so existing scripts still work");
 }
 function reading(c) {
-  return c.option("-v, --verbose", "also list every check that passed, was skipped or did not apply").option("--md", "print the report as Markdown on stdout").addOption(new Option("--fail-on <severity>", "exit 1 when a finding of this severity or worse exists").choices(SEVERITIES));
+  return c.option("-v, --verbose", "also list every check that passed, was skipped or did not apply").option("--md", "print the report as Markdown on stdout").option("--brief", "with --md: findings only, without evidence, fix SQL, the check list or data tables (for run summaries others can read)").addOption(new Option("--fail-on <severity>", "exit 1 when a finding of this severity or worse exists").choices(SEVERITIES));
 }
 function toOptions(o) {
-  const names = { dbname: "database", failOn: "fail-on", includeQueryText: "include-query-text", allowPrivilegedRole: "allow-privileged-role" };
+  const names = { dbname: "database", failOn: "fail-on", includeQueryText: "include-query-text", omitQueryText: "omit-query-text", allowPrivilegedRole: "allow-privileged-role", requireReaderRole: "require-reader-role" };
   const out2 = {};
   for (const [k, v] of Object.entries(o)) {
     if (v === void 0) continue;
@@ -4267,18 +4772,18 @@ Nothing leaves this machine except through "upload", which sends the saved file 
 Exit codes: 0 completed, 1 regression or --fail-on match, 2 usage or runtime error, 3 remote login
   has more access than needed, 4 comparison inconclusive, 130 cancelled.`;
 function buildProgram(version, record, quiet = false) {
-  const program = new Command("pg-checkup").description("Read-only checkup of a PostgreSQL database, run on your machine.\nRuns every check, reads the findings together, and prints what to fix first, why, and how.").usage("[connection] [options]\n       pg-checkup <command> [options]").version(version, "-V, --version", "print the version").helpOption("--help", "show help").helpCommand(false).option("-o, --out <file>", "where to save the result; an existing file is never overwritten").option("--json", "the result as JSON on stdout; messages stay on stderr").option("--no-color", "plain text (NO_COLOR=1 does the same)").option("--no-input", "never prompt; for scripts and CI").option("--no-pace", "print all findings at once instead of one at a time").option("--strict", "exit 1 when any diagnostic view could not be read (for CI)").addHelpText("after", AFTER).showHelpAfterError("(run pg-checkup --help)").exitOverride();
+  const program = new Command("pg-checkup").description("Read-only checkup of a PostgreSQL database, run on your machine.\nRuns every check, reads the findings together, and prints what to fix first, why, and how.").usage("[connection] [options]\n       pg-checkup <command> [options]").version(version, "-V, --version", "print the version").helpOption("--help", "show help").helpCommand(false).option("-o, --out <file>", "where to save the result (default: ~/Downloads/checkup); an existing file is never overwritten").option("--json", "the result as JSON on stdout; messages stay on stderr").option("--no-color", "plain text (NO_COLOR=1 does the same)").option("--no-input", "never prompt; for scripts and CI").option("--no-pace", "print all findings at once instead of one at a time").option("--strict", "exit 1 when any diagnostic view could not be read (for CI)").addHelpText("after", AFTER).showHelpAfterError("(run pg-checkup --help)").exitOverride();
   if (quiet) program.configureOutput({ writeOut: () => {
   }, writeErr: () => {
   } });
   const done = (command, positionals2, cmd2) => record({ command, positionals: positionals2, options: toOptions(cmd2.optsWithGlobals()) });
-  reading(connection(program.command("scan", { isDefault: true }).description("run the checkup and save the statistics to a file (the default)"))).option("--include-query-text", "keep SQL text in the file, with literals masked").option("--upload", "upload the saved file afterwards, for a shareable report").option("--send <code>", "upload for the page that is waiting, with the one-time code shown on pgcheckup.com/scan").addOption(new Option("--no-upload").hideHelp()).action((conn, _o, cmd2) => {
+  reading(connection(program.command("scan", { isDefault: true }).description("run the checkup and save the statistics to a file (the default)"))).option("--omit-query-text", "leave SQL text out of the file (the report then cannot show which query is slow)").addOption(new Option("--include-query-text", "no longer needed: SQL text with literals masked is kept by default").hideHelp()).option("--upload", "upload the saved file afterwards, for a shareable report").option("--send <code>", "upload for the page that is waiting, with the one-time code shown on pgcheckup.com/scan").addOption(new Option("--no-upload").hideHelp()).action((conn, _o, cmd2) => {
     if (conn !== void 0 && !isUrl(conn)) throw new UsageError(`unknown command "${conn}". A connection is a postgres:// URL; run pg-checkup --help for the commands.`);
     done("scan", conn ? [conn] : [], cmd2);
   });
   reading(program.command("show").description("run the checkup again on a saved file").argument("<file>")).option("--all", "also print every collected row").addOption(new Option("--provider <provider>", "analyse as this provider").choices(PROVIDERS2)).action((file, _o, cmd2) => done("show", [file], cmd2));
   connection(program.command("doctor").description("say how pg-checkup would connect and what the login can do, then stop")).action((conn, _o, cmd2) => done("doctor", conn ? [conn] : [], cmd2));
-  program.command("role").description("print SQL that creates a statistics-only login").action((_o, cmd2) => done("role", [], cmd2));
+  program.command("role").description("print SQL that creates a read-only login").action((_o, cmd2) => done("role", [], cmd2));
   program.command("sql").description("print every query the checkup runs, in order").addOption(new Option("--provider <provider>", "the queries as run for this provider").choices(PROVIDERS2)).action((_o, cmd2) => done("sql", [], cmd2));
   program.command("schedule").description("print a ready-made schedule (GitHub Actions, or a cron line) that runs the checkup and uploads it").addOption(new Option("--every <interval>", "how often").choices(["daily", "weekly"]).default("weekly")).option("--cron", "print a crontab line instead of a GitHub Actions file").option("--write", "write .github/workflows/pg-checkup.yml (never overwrites)").option("--summary", "no account needed: the report goes to the run summary, and compares with the last run").addOption(new Option("--fail-on <severity>", "with --summary: fail the run when a finding of this severity or worse exists").choices(SEVERITIES)).action((_o, cmd2) => done("schedule", [], cmd2));
   program.command("upload").description("send a saved file to pgcheckup.com for a shareable report").argument("<file>").option("-y, --yes", "upload without asking").action((file, _o, cmd2) => done("upload", [file], cmd2));
@@ -4287,6 +4792,7 @@ function buildProgram(version, record, quiet = false) {
   connection(program.command("verify").description("explain what differs after the migration").argument("<baseline>", "file written by baseline").argument("[after]", "a second baseline file")).action((baseline, after, conn, cmd2) => done("verify", [baseline, ...after ? [after] : [], ...conn ? [conn] : []], cmd2));
   program.command("compare").description("compare two checkup files (fixed, new, still open, the numbers), or two observation or baseline files").argument("<before>").argument("<after>").action((before, after, _o, cmd2) => done("compare", [before, after], cmd2));
   connection(program.command("observe").description("measure a window of real traffic from pg_stat_statements")).option("--seconds <n>", "length of the window", integer(10, 3600), "300").option("--label <label>", "name for the window, e.g. before-release-42").option("--representative", "attest that this is normal traffic with warm caches").action((conn, _o, cmd2) => done("observe", conn ? [conn] : [], cmd2));
+  connection(program.command("live").description("watch what the database is doing now: running queries, blocked sessions, vacuum and index progress")).option("--interval <seconds>", "how often to refresh", integer(1, 60), "2").option("--once", "print one screen and stop").action((conn, _o, cmd2) => done("live", conn ? [conn] : [], cmd2));
   return program;
 }
 var normalizeArgv = (argv) => argv.map((a, i) => a === "-h" && (argv[i + 1] === void 0 || argv[i + 1].startsWith("-")) ? "--help" : a);
@@ -4313,7 +4819,9 @@ async function observe(connection3, opts = {}) {
   try {
     const provider3 = opts.provider ?? providerIdFromUrl(connection3);
     const q = async (sql) => (await db.query(`${TAG} ${sql}`)).rows;
-    requireMonitoringRole(roleInfo((await q(roleSql(profileFor(provider3))))[0]), opts.allowPrivilegedRole);
+    const role = roleInfo((await q(roleSql(profileFor(provider3))))[0]);
+    if (opts.checkRole) await opts.checkRole(role);
+    else requireMonitoringRole(role, opts.allowPrivilegedRole);
     const [{ version }] = await q("select current_setting('server_version_num')::int as version");
     if (version < 14e4) throw new Error("Observation needs PostgreSQL 14+ and pg_stat_statements 1.9+ with reset tracking.");
     const schema = (await q("select n.nspname::text as nspname from pg_extension e join pg_namespace n on n.oid = e.extnamespace where e.extname = 'pg_stat_statements'"))[0]?.nspname;
@@ -4383,8 +4891,8 @@ function compareWorkloads(a, b) {
   parseWindow(b);
   const x = deltas(a), y = deltas(b);
   const reasons = [...x.reasons.map((s) => `Before: ${s}`), ...y.reasons.map((s) => `After: ${s}`)];
-  const duration = (w) => (Date.parse(w.end.at) - Date.parse(w.start.at)) / 1e3;
-  const da = duration(a), db = duration(b);
+  const duration2 = (w) => (Date.parse(w.end.at) - Date.parse(w.start.at)) / 1e3;
+  const da = duration2(a), db = duration2(b);
   const count = (m) => [...m.values()].reduce((s, r) => s + r.calls, 0);
   const ca = count(x.families), cb = count(y.families);
   if (!a.representative || !b.representative) reasons.push("Both windows must be marked representative: normal traffic, after warm-up, without a restore or bulk import.");
@@ -4420,13 +4928,139 @@ function workloadText(c) {
   return ["WORKLOAD COMPARISON", ...c.queries.map((q) => `  ${q.status.toUpperCase().padEnd(8)} ${q.family.slice(0, 12)}  ${q.beforeMs.toFixed(2)} \u2192 ${q.afterMs.toFixed(2)} ms/call (${q.changePct >= 0 ? "+" : ""}${q.changePct.toFixed(1)}%)  ${q.beforeCalls}/${q.afterCalls} calls`), "", ...c.notes].join("\n");
 }
 
+// src/live.ts
+var SESSIONS_SQL = `select pid::int as pid, coalesce(usename, '')::text as usr, coalesce(application_name, '')::text as app, coalesce(state, '')::text as state,
+    wait_event_type::text as wtype, wait_event::text as wevent, extract(epoch from now() - query_start)::float8 as secs, extract(epoch from now() - xact_start)::float8 as xsecs,
+    pg_blocking_pids(pid) as blocked_by, backend_type::text as kind, ${maskSql("query", 200)} as query
+  from pg_stat_activity where pid <> pg_backend_pid() and datname = current_database() and backend_type in ('client backend', 'autovacuum worker') and state is distinct from 'idle'
+  order by query_start nulls last limit 200`;
+var CONNECTIONS_SQL = `select coalesce(state, 'unknown')::text as state, count(*)::int as n, (select setting::int from pg_settings where name = 'max_connections') as max
+  from pg_stat_activity where backend_type = 'client backend' group by 1`;
+var DB = `(select oid from pg_database where datname = current_database())`;
+var act = `left join pg_stat_activity a on a.pid = p.pid`;
+var secs = `extract(epoch from now() - a.xact_start)::float8 as secs, coalesce(a.backend_type = 'autovacuum worker', false) as auto`;
+var PROGRESS = [
+  { min: 90600, sql: `select 'vacuum' as kind, p.pid::int as pid, p.relid::regclass::text as target, p.phase::text as phase, case when p.heap_blks_total > 0 then 100.0 * p.heap_blks_scanned / p.heap_blks_total end as pct, ${secs} from pg_stat_progress_vacuum p ${act} where p.datid = ${DB}` },
+  { min: 13e4, sql: `select 'analyze' as kind, p.pid::int as pid, p.relid::regclass::text as target, p.phase::text as phase, case when p.sample_blks_total > 0 then 100.0 * p.sample_blks_scanned / p.sample_blks_total end as pct, ${secs} from pg_stat_progress_analyze p ${act} where p.datid = ${DB}` },
+  { min: 12e4, sql: `select lower(p.command)::text as kind, p.pid::int as pid, p.relid::regclass::text as target, p.phase::text as phase, case when p.blocks_total > 0 then 100.0 * p.blocks_done / p.blocks_total when p.tuples_total > 0 then 100.0 * p.tuples_done / p.tuples_total end as pct, ${secs} from pg_stat_progress_create_index p ${act} where p.datid = ${DB}` },
+  { min: 12e4, sql: `select lower(p.command)::text as kind, p.pid::int as pid, p.relid::regclass::text as target, p.phase::text as phase, case when p.heap_blks_total > 0 then 100.0 * p.heap_blks_scanned / p.heap_blks_total end as pct, ${secs} from pg_stat_progress_cluster p ${act} where p.datid = ${DB}` },
+  { min: 14e4, sql: `select 'copy' as kind, p.pid::int as pid, coalesce(nullif(p.relid::regclass::text, '-'), 'a query') as target, lower(p.command)::text as phase, case when p.bytes_total > 0 then 100.0 * p.bytes_processed / p.bytes_total end as pct, ${secs} from pg_stat_progress_copy p ${act} where p.datid = ${DB}` },
+  { min: 13e4, sql: `select 'base backup' as kind, p.pid::int as pid, 'whole cluster' as target, p.phase::text as phase, case when p.backup_total > 0 then 100.0 * p.backup_streamed / p.backup_total end as pct, extract(epoch from now() - a.backend_start)::float8 as secs, false as auto from pg_stat_progress_basebackup p ${act}` }
+];
+var n = (v) => v === null || v === void 0 || !Number.isFinite(Number(v)) ? null : Number(v);
+async function takeLive(q, version) {
+  const [rows3, conns] = await Promise.all([q(SESSIONS_SQL), q(CONNECTIONS_SQL)]);
+  const byState = {};
+  for (const r of conns) byState[String(r.state)] = Number(r.n);
+  const progress = [];
+  for (const p of PROGRESS) {
+    if (version < p.min) continue;
+    try {
+      for (const r of await q(p.sql)) progress.push({ kind: String(r.kind), pid: n(r.pid), target: String(r.target ?? ""), phase: String(r.phase ?? ""), pct: n(r.pct), secs: n(r.secs), auto: r.auto === true });
+    } catch {
+    }
+  }
+  return {
+    at: (/* @__PURE__ */ new Date()).toISOString(),
+    version,
+    connections: { total: Object.values(byState).reduce((a, b) => a + b, 0), max: Number(conns[0]?.max ?? 0), byState },
+    sessions: rows3.map((r) => ({
+      pid: Number(r.pid),
+      user: String(r.usr),
+      app: String(r.app),
+      state: String(r.state),
+      waitType: r.wtype ?? null,
+      wait: r.wevent ?? null,
+      secs: n(r.secs),
+      xactSecs: n(r.xsecs),
+      blockedBy: Array.isArray(r.blocked_by) ? r.blocked_by.map(Number) : [],
+      kind: String(r.kind),
+      query: String(r.query ?? "")
+    })),
+    progress
+  };
+}
+var duration = (s) => {
+  if (s === null || !Number.isFinite(s)) return "-";
+  if (s < 1) return "<1s";
+  if (s < 60) return `${Math.floor(s)}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${String(Math.floor(s % 60)).padStart(2, "0")}s`;
+  return `${Math.floor(s / 3600)}h ${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}m`;
+};
+var clip = (t, w) => {
+  const x = t.replace(/\s+/g, " ").trim();
+  return x.length > w ? x.slice(0, Math.max(1, w - 1)) + "\u2026" : x;
+};
+var bar = (pct) => pct === null ? "[??????????]    ?" : `[${"#".repeat(Math.round(pct / 10)).padEnd(10, "-")}] ${String(Math.round(pct)).padStart(3)}%`;
+function renderLive(s, o = {}) {
+  const W = Math.max(60, Math.min(o.width ?? 100, 140));
+  const L = [];
+  const bs = s.connections.byState;
+  const active = s.sessions.filter((x) => x.state === "active" && x.kind === "client backend");
+  const idleTx = s.sessions.filter((x) => x.state.startsWith("idle in transaction"));
+  const blocked = s.sessions.filter((x) => x.blockedBy.length);
+  L.push(`pg-checkup live  ${s.at.slice(11, 19)} UTC${o.interval ? `  every ${o.interval} s, Ctrl-C to stop` : ""}`);
+  L.push(`Connections ${s.connections.total}${s.connections.max ? ` of ${s.connections.max}` : ""}: ${bs.active ?? 0} active, ${Object.entries(bs).filter(([k]) => k.startsWith("idle in transaction")).reduce((a, [, v]) => a + v, 0)} idle in transaction, ${bs.idle ?? 0} idle`);
+  if (blocked.length) {
+    L.push("", `BLOCKED  ${blocked.length}`);
+    const by = new Map(s.sessions.map((x) => [x.pid, x]));
+    for (const b of blocked.sort((x, y) => (y.secs ?? 0) - (x.secs ?? 0)).slice(0, 8)) {
+      const holder = by.get(b.blockedBy[0]);
+      L.push(`  pid ${b.pid} has waited ${duration(b.secs)} for pid ${b.blockedBy.join(", ")}${b.wait ? ` (${b.waitType}: ${b.wait})` : ""}`);
+      L.push(`    waiting:  ${clip(b.query, W - 14)}`);
+      if (holder) L.push(`    holding:  ${clip(`${holder.state}, ${duration(holder.xactSecs)} in transaction. ${holder.query}`, W - 14)}`);
+      else L.push(`    holding:  pid ${b.blockedBy[0]} (another database or a background process)`);
+    }
+  }
+  const running = active.filter((x) => !x.blockedBy.length).sort((a, b) => (b.secs ?? 0) - (a.secs ?? 0)).slice(0, 10);
+  L.push("", `RUNNING NOW  ${running.length}${running.length < active.length - blocked.length ? ` of ${active.length - blocked.length}` : ""}`);
+  if (!running.length) L.push("  Nothing is running right now.");
+  else {
+    L.push(`  ${"pid".padEnd(7)}${"for".padEnd(9)}${"waiting on".padEnd(20)}query`);
+    for (const r of running) L.push(`  ${String(r.pid).padEnd(7)}${duration(r.secs).padEnd(9)}${(r.wait ? `${r.waitType}:${r.wait}` : "-").slice(0, 18).padEnd(20)}${clip(r.query, W - 38)}`);
+  }
+  if (idleTx.length) {
+    L.push("", `IDLE IN TRANSACTION  ${idleTx.length}   (they hold locks and stop vacuum)`);
+    for (const r of idleTx.sort((a, b) => (b.xactSecs ?? 0) - (a.xactSecs ?? 0)).slice(0, 5)) L.push(`  ${String(r.pid).padEnd(7)}${duration(r.xactSecs).padEnd(9)}${(r.user || "-").slice(0, 18).padEnd(20)}${clip(r.query, W - 38)}`);
+  }
+  if (s.progress.length) {
+    L.push("", `IN PROGRESS  ${s.progress.length}`);
+    for (const p of s.progress) L.push(`  ${bar(p.pct)}  ${p.kind}${p.auto ? " (autovacuum)" : ""} ${p.target}, ${p.phase || "starting"}${p.secs !== null ? `, ${duration(p.secs)}` : ""}`);
+  }
+  return L.join("\n");
+}
+async function runLive(connection3, o) {
+  const interval = o.interval ?? 2;
+  if (!Number.isFinite(interval) || interval < 1 || interval > 60) throw new Error("The refresh interval is 1 to 60 seconds.");
+  const { db } = await openReadOnlySession(connection3);
+  try {
+    const q = async (sql) => (await db.query(`${TAG} ${sql}`)).rows;
+    const provider3 = o.provider ?? providerIdFromUrl(connection3);
+    if (o.checkRole) await o.checkRole(roleInfo((await q(roleSql(profileFor(provider3))))[0]));
+    const version = Number((await q("select current_setting('server_version_num')::int as v"))[0].v);
+    do {
+      o.onFrame(await takeLive(q, version));
+      if (o.once || o.signal?.aborted) break;
+      await new Promise((resolve) => {
+        const t = setTimeout(resolve, interval * 1e3);
+        o.signal?.addEventListener("abort", () => {
+          clearTimeout(t);
+          resolve();
+        }, { once: true });
+      });
+    } while (!o.signal?.aborted);
+  } finally {
+    await db.end();
+  }
+}
+
 // src/schedule.ts
 var CRON = { daily: "17 6 * * *", weekly: "17 6 * * 1" };
 var WHEN = { daily: "every day at 06:17 UTC", weekly: "every Monday at 06:17 UTC" };
 function githubWorkflow(every = "weekly") {
   return `# Runs pg-checkup ${WHEN[every]} and uploads the statistics file to your pgcheckup.com account.
 # Secrets (Settings, Secrets and variables, Actions):
-#   DATABASE_URL     a statistics-only login (pg-checkup role prints the SQL to create one)
+#   DATABASE_URL     a read-only login (pg-checkup role prints the SQL to create one)
 #   PGCHECKUP_TOKEN  from Settings on pgcheckup.com; it can only add reports to your account
 name: pg-checkup
 on:
@@ -4449,54 +5083,158 @@ jobs:
           npx --yes pg-checkup upload checkup.json --yes --no-input
 `;
 }
-function githubSummaryWorkflow(every = "weekly", failOn) {
+function githubSummaryWorkflow(every = "weekly", failOn, managed = false) {
+  if (failOn && !["info", "warning", "critical"].includes(failOn)) throw new Error("Invalid failure threshold.");
+  const collectorSpec = /^[A-Za-z0-9@._:\/~+-]+$/.test(process.env.PGCHECKUP_COLLECTOR_SPEC ?? "") ? process.env.PGCHECKUP_COLLECTOR_SPEC : "pg-checkup@0.3.2";
   const fail2 = failOn ? ` --fail-on ${failOn}` : "";
-  return `# Runs pg-checkup ${WHEN[every]}. The report appears in the run's summary; nothing is uploaded anywhere.
-# One secret (Settings, Secrets and variables, Actions):
-#   DATABASE_URL  a statistics-only login (pg-checkup role prints the SQL to create one)
+  const schedule = every === "manual" ? "# Runs on demand only." : `schedule:
+    - cron: "${CRON[every]}"`;
+  return `# Database credentials stay in GitHub secrets. Detailed reports are retained only in private repositories.
 name: pg-checkup
+run-name: pg-checkup \${{ inputs.request_id || 'scheduled' }}
 on:
-  schedule:
-    - cron: "${CRON[every]}"
+  ${schedule}
   workflow_dispatch:
+    inputs:
+      request_id:
+        description: PG Checkup request correlation (leave blank for a manual GitHub run)
+        required: false
+        type: string
 permissions:
   contents: read
+  actions: read
+concurrency:
+  group: pg-checkup-\${{ github.repository_id }}-\${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   checkup:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PGCHECKUP_TOKEN: \${{ secrets.PGCHECKUP_TOKEN }}
     steps:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Restore the previous checkup, to compare
-        uses: actions/cache/restore@v4
+      - name: Install the pinned collector once
+        run: npm install --prefix "$RUNNER_TEMP/pg-checkup-tool" --no-audit --no-fund ${collectorSpec}
+      - name: Read repository visibility
+        id: visibility
+        uses: actions/github-script@v7
         with:
-          path: .pg-checkup/previous.json
-          key: pg-checkup-\${{ github.run_id }}
-          restore-keys: pg-checkup-
-      - name: Run the checkup
+          script: |
+            const { data } = await github.rest.repos.get(context.repo);
+            core.setOutput('private', String(data.private === true));
+      - name: Find the last retained checkup on this branch
+        id: baseline
+        continue-on-error: true
+        if: \${{ steps.visibility.outputs.private == 'true' }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const self = await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: context.runId });
+            const runs = await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id: self.data.workflow_id, branch: context.ref.replace('refs/heads/', ''), per_page: 30 });
+            for (const run of runs.data.workflow_runs) {
+              if (run.id >= context.runId || run.status !== 'completed') continue;
+              const { data } = await github.rest.actions.listWorkflowRunArtifacts({ ...context.repo, run_id: run.id, name: 'pg-checkup' });
+              if (data.artifacts.some(a => a.name === 'pg-checkup' && !a.expired)) { core.setOutput('run', String(run.id)); break; }
+            }
+      - name: Download the comparison baseline
+        continue-on-error: true
+        if: \${{ steps.baseline.outputs.run != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: pg-checkup
+          path: .pg-checkup/baseline
+          run-id: \${{ steps.baseline.outputs.run }}
+          github-token: \${{ github.token }}
+      - name: Collect catalog evidence
+        id: collect
         env:
           DATABASE_URL: \${{ secrets.DATABASE_URL }}
+          PRIVATE_REPOSITORY: \${{ steps.visibility.outputs.private }}
         run: |
           mkdir -p .pg-checkup
+          tool="$RUNNER_TEMP/pg-checkup-tool/node_modules/.bin/pg-checkup"
+          if [ -z "$DATABASE_URL" ]; then
+            echo '{"collection":"failed","reason":"missing_secret"}' > .pg-checkup/status.json
+            echo 'DATABASE_URL is missing. Add the read-only login in repository secrets.' >> "$GITHUB_STEP_SUMMARY"
+            exit 2
+          fi
           set +e
-          npx --yes pg-checkup --no-input --no-pace --no-color${fail2} -o .pg-checkup/checkup.json
+          "$tool" --no-input --no-pace --no-color --allow-privileged-role --include-query-text${fail2} -o .pg-checkup/checkup.json > "$RUNNER_TEMP/pg-checkup.log" 2>&1
           code=$?
           set -e
-          if [ -f .pg-checkup/checkup.json ]; then
-            npx --yes pg-checkup show .pg-checkup/checkup.json --md --no-color >> "$GITHUB_STEP_SUMMARY"
-            if [ -f .pg-checkup/previous.json ]; then
-              { echo; echo '## Since the last run'; echo; echo '\`\`\`'; npx --yes pg-checkup compare .pg-checkup/previous.json .pg-checkup/checkup.json --no-color || true; echo '\`\`\`'; } >> "$GITHUB_STEP_SUMMARY"
-            fi
-            cp .pg-checkup/checkup.json .pg-checkup/previous.json
+          # A private or self-signed certificate chain (Supabase poolers) cannot be verified. Retry once, still encrypted, and say so.
+          if [ ! -f .pg-checkup/checkup.json ] && grep -Eq 'SELF_SIGNED_CERT|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER|certificate could not be verified' "$RUNNER_TEMP/pg-checkup.log" && ! printf '%s' "$DATABASE_URL" | grep -q 'sslmode='; then
+            sep='?'; case "$DATABASE_URL" in *[?]*) sep='&';; esac
+            export DATABASE_URL="$DATABASE_URL\${sep}uselibpqcompat=true&sslmode=require"
+            echo 'The database certificate could not be verified, so this run connected with TLS encryption but without certificate verification. Add sslmode=verify-full and PGSSLROOTCERT to verify it.' >> "$GITHUB_STEP_SUMMARY"
+            set +e
+            "$tool" --no-input --no-pace --no-color --allow-privileged-role --include-query-text${fail2} -o .pg-checkup/checkup.json > "$RUNNER_TEMP/pg-checkup.log" 2>&1
+            code=$?
+            set -e
           fi
-          exit $code
-      - name: Keep this checkup for the next run
-        if: always()
-        uses: actions/cache/save@v4
+          # A serverless database (Neon, free Supabase) may still be waking from idle. Wait, then try once more.
+          if [ ! -f .pg-checkup/checkup.json ] && grep -Eqi 'timeout expire|did not answer' "$RUNNER_TEMP/pg-checkup.log"; then
+            echo 'The database did not answer in time (it may have been asleep), so the checkup waited and tried again.' >> "$GITHUB_STEP_SUMMARY"
+            sleep 15
+            set +e
+            "$tool" --no-input --no-pace --no-color --allow-privileged-role --include-query-text${fail2} -o .pg-checkup/checkup.json > "$RUNNER_TEMP/pg-checkup.log" 2>&1
+            code=$?
+            set -e
+          fi
+          if [ ! -f .pg-checkup/checkup.json ]; then
+            reason=collection
+            if grep -Eqi 'ENOTFOUND|ETIMEDOUT|ECONNREFUSED|timeout|network' "$RUNNER_TEMP/pg-checkup.log"; then reason=network; fi
+            if grep -Eqi 'password authentication|authentication failed' "$RUNNER_TEMP/pg-checkup.log"; then reason=authentication; fi
+            if grep -Eqi 'permission denied|insufficient privilege|pg_monitor|too much access' "$RUNNER_TEMP/pg-checkup.log"; then reason=permissions; fi
+            printf '{"collection":"failed","reason":"%s"}\\n' "$reason" > .pg-checkup/status.json
+            echo "Checkup could not collect evidence ($reason). Review the connection configuration." >> "$GITHUB_STEP_SUMMARY"
+            if [ "$PRIVATE_REPOSITORY" = true ]; then cat "$RUNNER_TEMP/pg-checkup.log"; fi
+            exit 2
+          fi
+          echo '{"collection":"completed"}' > .pg-checkup/status.json
+          if [ "$PRIVATE_REPOSITORY" = true ]; then
+            "$tool" show .pg-checkup/checkup.json --md --brief --no-color >> "$GITHUB_STEP_SUMMARY" || "$tool" show .pg-checkup/checkup.json --md --no-color >> "$GITHUB_STEP_SUMMARY"
+            if [ -f .pg-checkup/baseline/checkup.json ]; then
+              echo 'Comparison with the previous retained collection:' >> "$GITHUB_STEP_SUMMARY"
+              "$tool" compare .pg-checkup/baseline/checkup.json .pg-checkup/checkup.json --no-color >> "$GITHUB_STEP_SUMMARY" || true
+            else
+              echo 'No retained baseline is available. This is the first comparable checkup.' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            echo 'Collection completed. Detailed evidence is suppressed in public repositories. Use a private repository for hosted reports and comparison.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$code"
+      - name: Keep the report for delivery and later comparisons
+        if: \${{ always() && steps.visibility.outputs.private == 'true' && hashFiles('.pg-checkup/checkup.json') != '' }}
+        uses: actions/upload-artifact@v4
         with:
-          path: .pg-checkup/previous.json
-          key: pg-checkup-\${{ github.run_id }}
+          name: pg-checkup
+          path: .pg-checkup/checkup.json
+          retention-days: 30
+          overwrite: true
+      - name: Keep collection status for diagnosis
+        if: \${{ always() && steps.visibility.outputs.private == 'true' && hashFiles('.pg-checkup/status.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pg-checkup-status
+          path: .pg-checkup/status.json
+          retention-days: 30
+          overwrite: true
+${managed ? "" : `      - name: Deliver with a legacy upload token when configured
+        if: \${{ always() && env.PGCHECKUP_TOKEN != '' && hashFiles('.pg-checkup/checkup.json') != '' }}
+        env:
+          PGCHECKUP_URL: \${{ vars.PGCHECKUP_URL || 'https://pgcheckup.com' }}
+        run: |
+          tool="$RUNNER_TEMP/pg-checkup-tool/node_modules/.bin/pg-checkup"
+          for attempt in 1 2 3; do
+            if "$tool" upload .pg-checkup/checkup.json --yes --no-input > "$RUNNER_TEMP/pg-checkup-upload.log" 2>&1; then exit 0; fi
+            sleep "$((attempt * 2))"
+          done
+          echo 'Collection completed, but delivery failed. Retry delivery from the retained artifact on PG Checkup.' >> "$GITHUB_STEP_SUMMARY"
+          exit 1`}
 `;
 }
 function crontabLine(every = "weekly") {
@@ -4504,7 +5242,7 @@ function crontabLine(every = "weekly") {
   return `${f.join(" ")} cd "$(mktemp -d)" && npx --yes pg-checkup --no-input --no-pace --no-color -o checkup.json && npx --yes pg-checkup upload checkup.json --yes --no-input`;
 }
 var SCHEDULE_NOTES = (target) => target === "summary" ? [
-  "Nothing is uploaded. The report appears under the run in the Actions tab, and each run is compared with the one before it (the previous file is kept in the Actions cache, which GitHub clears after 7 days without use).",
+  "Nothing is uploaded unless you add a PGCHECKUP_TOKEN secret (Workspace), which also saves each run to your account. The findings appear under the run in the Actions tab, and each run is compared with the one before it (the previous file is retained as a private artifact for 30 days; a missing baseline is reported explicitly).",
   "GitHub-hosted runners have changing IP addresses. If your database only allows listed addresses, use a self-hosted runner inside your network."
 ] : [
   `Your connection string stays in ${target === "github" ? "your repository's secrets" : "this machine's environment"}. pgcheckup.com receives only the statistics file, and only through the token.`,
@@ -4534,12 +5272,12 @@ var parsed = (() => {
 })();
 var cmd = parsed.command;
 var { options, positionals } = parsed;
-var flag = (n) => options[n] === true;
-var opt = (n) => typeof options[n] === "string" ? options[n] : void 0;
+var flag = (n2) => options[n2] === true;
+var opt = (n2) => typeof options[n2] === "string" ? options[n2] : void 0;
 var tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
 var canPrompt = Boolean(process.stdin.isTTY && process.stderr.isTTY) && !flag("no-input") && !flag("no-password");
 var color = Boolean(process.stdout.isTTY) && !flag("no-color") && !process.env.NO_COLOR && process.env.TERM !== "dumb";
-var ink = (n, s) => color ? `\x1B[${n}m${s}\x1B[0m` : s;
+var ink = (n2, s) => color ? `\x1B[${n2}m${s}\x1B[0m` : s;
 var bold = (s) => ink(1, s);
 var say = (s = "") => process.stderr.write(terminalText(s) + "\n");
 var out = (s = "") => process.stdout.write(terminalText(s) + "\n");
@@ -4573,7 +5311,17 @@ async function localHints() {
 }
 var stamp = () => (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19) + "-" + randomBytes(2).toString("hex");
 function save(value, prefix, password = "") {
-  const file = opt("out") ?? `${prefix}-${stamp()}.json`;
+  let file = opt("out");
+  if (!file) {
+    const name = `${prefix}-${stamp()}.json`;
+    try {
+      const dir = join2(homedir2(), "Downloads", "checkup");
+      mkdirSync(dir, { recursive: true });
+      file = join2(dir, name);
+    } catch {
+      file = name;
+    }
+  }
   const text = json(value);
   const esc3 = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   if (password && new RegExp(`postgres(?:ql)?://[^\\s"'@/]*:(?:${esc3(password)}|${esc3(encodeURIComponent(password))})@`).test(text)) throw new Error("The result contains the connection password. Nothing was saved.");
@@ -4631,8 +5379,20 @@ Run pg-checkup --help for everything else.`);
   return { url: full, database: r.database, password: decodeURIComponent(new URL(full).password) };
 }
 var provider2 = opt("provider");
-var allowPrivilegedRole = flag("allow-privileged-role");
-var snapshotOptionsFor = (url) => ({ provider: provider2, allowPrivilegedRole: allowPrivilegedRole || isLocalHost(url) });
+var requireReaderRole = flag("require-reader-role");
+var roleGate = (local) => (r) => {
+  if (requireReaderRole && !local) return requireMonitoringRole(r);
+  const problems = roleProblems(r);
+  if (!problems.length) return;
+  if (local) {
+    say(`${r.role} can read tables. Accepted because the database is on this machine; a remote database should use a read-only login (pg-checkup role).`);
+    return;
+  }
+  say(`${ink(33, "!")} Warning: this login has more access than a checkup needs. Continuing as asked; the checkup itself only reads statistics views.`);
+  for (const p of problems.slice(0, 4)) say(`    - ${p}`);
+  say(`  A read-only login limits what a leaked connection string can do: run pg-checkup role for the SQL. To refuse such logins, add --require-reader-role.`);
+};
+var snapshotOptionsFor = (url) => ({ provider: provider2, allowPrivilegedRole: !requireReaderRole || isLocalHost(url), checkRole: roleGate(isLocalHost(url)) });
 var SEV_MARK = color ? { critical: ink(31, "\u25CF"), warning: ink(33, "\u25CF"), info: ink(34, "\u25CF") } : { critical: "\u2717", warning: "!", info: "\xB7" };
 var SEV_INK = { critical: 31, warning: 33, info: 34 };
 var GROUP_INK = { now: 31, next: 33, watch: 34, ignore: 2 };
@@ -4658,7 +5418,7 @@ function wrap(text, pad = 4, first = pad) {
   return lines;
 }
 var para = (text, pad = 4, first = pad) => wrap(text, pad, first).forEach((l) => out(l));
-var plural = (n, one2, many = one2 + "s") => `${n} ${n === 1 ? one2 : many}`;
+var plural = (n2, one2, many = one2 + "s") => `${n2} ${n2 === 1 ? one2 : many}`;
 var SEV_RANK = ["critical", "warning", "info"];
 async function printReport(r, b, file) {
   const findings = r.findings;
@@ -4701,7 +5461,7 @@ async function printReport(r, b, file) {
   }
   if (!b.session.monitor) out(dim(`${b.session.role} is not in pg_monitor, so other sessions' activity may be missing.`));
   if (file) {
-    const rows3 = b.datasets.reduce((n, d) => n + d.rows.length, 0);
+    const rows3 = b.datasets.reduce((n2, d) => n2 + d.rows.length, 0);
     out();
     out(`Saved ${file}: ${rows3} rows of statistics and catalog metadata, ${b.queryText === "removed" ? "no SQL text" : "SQL text with literals masked"}, no table data. Object and role names are in it; read it before sharing.`);
     out(`  every row:                   pg-checkup show ${quote(file)} --all`);
@@ -4728,7 +5488,7 @@ function strictFails(b) {
   for (const d of broken) say(`  - ${d.title ?? d.id}: ${firstSentence(d.error)}`);
   return true;
 }
-var markdown = (r, b) => toMarkdown(r.findings, r.datasets, { version: r.serverVersion, provider: r.provider, scannedAt: b.collectedAt, checks: r.checks });
+var markdown = (r, b) => toMarkdown(r.findings, r.datasets, { version: r.serverVersion, provider: r.provider, scannedAt: b.collectedAt, checks: r.checks, brief: flag("brief") });
 var withAnalysis = (b, r) => ({ ...b, findings: r.findings, checks: r.checks, skipped: r.skipped });
 var firstSentence = (s) => (s.match(/^[^.:]*[.:]?/)?.[0] ?? s).replace(/[.:]$/, "").trim();
 var quote = (f) => /[^\w./-]/.test(f) ? JSON.stringify(f) : f;
@@ -4762,7 +5522,7 @@ async function upload(text, file) {
   validateDestination(SITE);
   const token = process.env.PGCHECKUP_TOKEN?.trim();
   const b = parseBundle(JSON.parse(text));
-  const rows3 = b.datasets.reduce((n, d) => n + d.rows.length, 0);
+  const rows3 = b.datasets.reduce((n2, d) => n2 + d.rows.length, 0);
   say(`This sends ${file} (${(Buffer.byteLength(text) / 1024).toFixed(0)} KB: ${rows3} rows of statistics, ${b.queryText === "removed" ? "no SQL text" : "masked SQL text"}, no table data) to ${HOST}.`);
   const code = opt("send");
   if (code !== void 0 && !/^[a-f0-9]{32}$/.test(code)) throw new Error("--send needs the code shown on pgcheckup.com/scan. Copy the whole command from the page.");
@@ -4796,12 +5556,8 @@ async function scan() {
   let tls = false, verified = false;
   const b = await collect(c.url, {
     provider: provider2,
-    queryText: flag("include-query-text") ? "masked" : "removed",
-    checkRole: (r2) => {
-      if (allowPrivilegedRole) return;
-      if (!local) return requireMonitoringRole(r2);
-      if (roleProblems(r2).length) say(`${r2.role} can read tables. Accepted because the database is on this machine; a remote database needs a statistics-only login (pg-checkup role).`);
-    },
+    queryText: flag("omit-query-text") ? "removed" : "masked",
+    checkRole: roleGate(local),
     progress: (e) => {
       if (e.step === "connected") {
         tls = e.tls;
@@ -4812,9 +5568,9 @@ async function scan() {
     }
   });
   if (process.stderr.isTTY && !flag("json")) process.stderr.write("\r\x1B[K");
-  say(`Connected ${tls ? verified ? "with TLS, certificate verified" : "with TLS, certificate not verified" : "without TLS"}${allowPrivilegedRole ? ", privileged-role check skipped" : ""}; read ${b.datasets.length} statistics views in ${((Date.now() - t0) / 1e3).toFixed(1)} s`);
+  say(`Connected ${tls ? verified ? "with TLS, certificate verified" : "with TLS, certificate not verified" : "without TLS"}; read ${b.datasets.length} statistics views in ${((Date.now() - t0) / 1e3).toFixed(1)} s`);
   if (tls && !verified && !local) say(`Certificate verification is disabled for this connection. To require verification: sslmode=verify-full in the URL, and PGSSLROOTCERT=path to your provider's CA file.`);
-  if (flag("include-query-text")) say("SQL text is kept with literals masked. Comments and identifiers can still be sensitive; read the file before sharing.");
+  if (!flag("omit-query-text")) say("The file keeps each statement's text with quoted strings and numbers replaced by ?, so the report can name the slow query. Comments and identifiers can still be sensitive; read the file before sharing, or run with --omit-query-text.");
   const saved = save(b, `pg-checkup-${safeName(c.database)}`, c.password);
   const r = await analyze(b, { provider: provider2 });
   const code = fails(r.findings) || strictFails(b) ? 1 : 0;
@@ -4845,7 +5601,7 @@ async function main() {
     const every = opt("every") === "daily" ? "daily" : "weekly";
     if (flag("cron")) {
       out(crontabLine(every));
-      for (const n of SCHEDULE_NOTES("cron")) say(n);
+      for (const n2 of SCHEDULE_NOTES("cron")) say(n2);
       return 0;
     }
     const yaml = flag("summary") ? githubSummaryWorkflow(every, opt("fail-on")) : githubWorkflow(every);
@@ -4856,7 +5612,7 @@ async function main() {
       writeFileSync(path, yaml, { flag: "wx" });
       say(`Wrote ${path}. Add the two secrets it lists, commit it, and run it once from the Actions tab.`);
     } else out(yaml);
-    for (const n of SCHEDULE_NOTES(flag("summary") ? "summary" : "github")) say(n);
+    for (const n2 of SCHEDULE_NOTES(flag("summary") ? "summary" : "github")) say(n2);
     return 0;
   }
   if (cmd === "sql") {
@@ -4878,9 +5634,9 @@ ${WORKLOAD_SQL};`);
       if (tls && !verified && !local) out(`    To require verification: sslmode=verify-full in the URL, and PGSSLROOTCERT=path to your provider's CA file.`);
       const role = roleInfo((await db.query(roleSql(profileFor(provider2 ?? providerIdFromUrl(c.url))))).rows[0] ?? {});
       const problems = roleProblems(role);
-      out(`${problems.length ? local ? ink(33, "!") : ink(31, "\u2717") : ink(32, "\u2713")} Login ${role.role}: ${role.monitor ? "in pg_monitor" : "not in pg_monitor (other sessions may be hidden)"}${problems.length ? "" : ", statistics only"}`);
+      out(`${problems.length ? local || !requireReaderRole ? ink(33, "!") : ink(31, "\u2717") : ink(32, "\u2713")} Login ${role.role}: ${role.monitor ? "in pg_monitor" : "not in pg_monitor (other sessions may be hidden)"}${problems.length ? "" : ", statistics only"}`);
       for (const p of problems) out(`    - ${p}`);
-      if (problems.length) out(`    ${local ? "Accepted for a local database." : "A checkup of a remote database stops here. Create a statistics-only login: pg-checkup role"}`);
+      if (problems.length) out(`    ${local ? "Accepted for a local database." : requireReaderRole ? "A checkup of a remote database stops here (--require-reader-role). Create a read-only login: pg-checkup role" : "A checkup will warn and continue. A read-only login is safer: pg-checkup role"}`);
       const exts = (await db.query(`select e.extname::text as name, n.nspname::text as schema, has_schema_privilege(n.nspname, 'USAGE') as usable from pg_extension e join pg_namespace n on n.oid = e.extnamespace`)).rows;
       const extLine = (name, missing, mark = 33) => {
         const e = exts.find((x) => x.name === name);
@@ -4890,7 +5646,7 @@ ${WORKLOAD_SQL};`);
       };
       extLine("pg_stat_statements", "query checks will be skipped");
       extLine("pgstattuple", "bloat is estimated, not measured", 2);
-      return problems.length && !local ? 3 : 0;
+      return problems.length && !local && requireReaderRole ? 3 : 0;
     } finally {
       await db.end();
     }
@@ -4942,7 +5698,7 @@ Every row: pg-checkup show ${quote(positionals[0])} --all`));
       process.stdout.write(text);
       return 0;
     }
-    out(`Saved ${file}: ${Object.values(s.objects).reduce((n, o) => n + Object.keys(o).length, 0)} objects.`);
+    out(`Saved ${file}: ${Object.values(s.objects).reduce((n2, o) => n2 + Object.keys(o).length, 0)} objects.`);
     out(`After the migration: pg-checkup verify ${quote(file)} -h NEW_HOST -U checkup_reader -d ${safeName(c.database)}`);
     out("Runtime performance is a separate step: pg-checkup observe on each side, then compare.");
     return 0;
@@ -4951,8 +5707,8 @@ Every row: pg-checkup show ${quote(positionals[0])} --all`));
     const c = await connection2();
     const seconds = Number(opt("seconds") ?? 300);
     say(`Observing ${seconds} s of existing traffic. No benchmark queries, nothing uploaded.`);
-    const w = await observe(c.url, { ...snapshotOptionsFor(c.url), seconds, representative: flag("representative"), label: opt("label"), progress: (n) => {
-      if (n % 30 === 0) say(`${n} s remaining\u2026`);
+    const w = await observe(c.url, { ...snapshotOptionsFor(c.url), seconds, representative: flag("representative"), label: opt("label"), progress: (n2) => {
+      if (n2 % 30 === 0) say(`${n2} s remaining\u2026`);
     } });
     const { file, text } = save(w, `pg-checkup-window-${safeName(c.database)}`, c.password);
     if (flag("json")) {
@@ -4963,6 +5719,33 @@ Every row: pg-checkup show ${quote(positionals[0])} --all`));
     out(`Saved ${file}.`);
     out(`Compare: pg-checkup compare ${quote(file)} AFTER.json`);
     if (!w.representative) out("This window is exploratory. Pass --representative only after caches are warm and normal traffic has resumed.");
+    return 0;
+  }
+  if (cmd === "live") {
+    const c = await connection2();
+    const tty2 = Boolean(process.stdout.isTTY) && !flag("json");
+    const once = flag("once") || !tty2 && !flag("json");
+    const interval = Number(opt("interval") ?? 2);
+    const stop = new AbortController();
+    process.on("SIGINT", () => stop.abort());
+    if (tty2 && !once) say("Read-only. Nothing is saved or uploaded. Query text has its values masked.");
+    await runLive(c.url, {
+      ...snapshotOptionsFor(c.url),
+      provider: provider2,
+      interval,
+      once,
+      signal: stop.signal,
+      checkRole: roleGate(isLocalHost(c.url)),
+      onFrame: (s) => {
+        if (flag("json")) {
+          process.stdout.write(JSON.stringify(s) + "\n");
+          return;
+        }
+        const text = renderLive(s, { width: process.stdout.columns, interval: once ? void 0 : interval });
+        if (tty2 && !once) process.stdout.write("\x1B[H\x1B[J");
+        out(text);
+      }
+    });
     return 0;
   }
   if (cmd === "compare" || cmd === "verify") {
@@ -5003,11 +5786,11 @@ function failure(e) {
     say(`${ink(31, "\u2717")} Stopped before reading anything: this login has more access than a checkup needs.`);
     for (const p of e.problems) say(`    - ${p}`);
     say(`
-  Create a statistics-only login (this is also what "pg-checkup role" prints):
+  Create a read-only login (this is also what "pg-checkup role" prints):
 `);
     for (const line of MONITOR_ROLE_SQL.split("\n")) say(`    ${line}`);
     say(`
-  Then run again as checkup_reader. To go ahead with this login anyway: --allow-privileged-role`);
+  Then run again as checkup_reader. To go ahead with this login anyway, run again without --require-reader-role`);
     return 3;
   }
   const messages = {
@@ -5018,6 +5801,10 @@ function failure(e) {
     "28P01": "Password authentication failed. Check -U/--user and the password: a URL, PGPASSWORD, ~/.pgpass, or the prompt when run in a terminal.",
     "28000": "The server rejected this login (pg_hba.conf). Check the user, database and connection method.",
     "3D000": "Database not found. Check -d/--dbname.",
+    SELF_SIGNED_CERT_IN_CHAIN: "The server's TLS certificate could not be verified (this database uses a private or self-signed certificate; Supabase poolers do). To keep the connection encrypted without verifying the certificate, add ?uselibpqcompat=true&sslmode=require to the connection string (without uselibpqcompat, the driver treats require as full verification). To verify it, set PGSSLROOTCERT to the provider's CA file.",
+    DEPTH_ZERO_SELF_SIGNED_CERT: "The server's TLS certificate could not be verified (this database uses a private or self-signed certificate; Supabase poolers do). To keep the connection encrypted without verifying the certificate, add ?uselibpqcompat=true&sslmode=require to the connection string (without uselibpqcompat, the driver treats require as full verification). To verify it, set PGSSLROOTCERT to the provider's CA file.",
+    UNABLE_TO_VERIFY_LEAF_SIGNATURE: "The server's TLS certificate could not be verified (this database uses a private or self-signed certificate; Supabase poolers do). To keep the connection encrypted without verifying the certificate, add ?uselibpqcompat=true&sslmode=require to the connection string (without uselibpqcompat, the driver treats require as full verification). To verify it, set PGSSLROOTCERT to the provider's CA file.",
+    UNABLE_TO_GET_ISSUER_CERT_LOCALLY: "The server's TLS certificate could not be verified (this database uses a private or self-signed certificate; Supabase poolers do). To keep the connection encrypted without verifying the certificate, add ?uselibpqcompat=true&sslmode=require to the connection string (without uselibpqcompat, the driver treats require as full verification). To verify it, set PGSSLROOTCERT to the provider's CA file.",
     "57P03": "The server is starting up or shutting down. Try again shortly."
   };
   const message = messages[e.code] ?? (e.code ? `Database or system error (${e.code}). Check the connection settings and the role's permissions.` : String(e.message ?? e).replace(/postgres(?:ql)?:\/\/\S+/gi, "[connection hidden]"));

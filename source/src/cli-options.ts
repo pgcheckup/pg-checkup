@@ -26,19 +26,21 @@ function connection(c: Command): Command {
     .option('-W, --password', 'always prompt for the password')
     .option('-w, --no-password', 'never prompt for the password')
     .addOption(new Option('--provider <provider>', 'override host detection, e.g. behind a tunnel').choices(PROVIDERS))
-    .option('--allow-privileged-role', 'proceed on a remote database with a login that can read tables');
+    .option('--require-reader-role', 'stop (exit 3) instead of warning when the login can read tables or is a superuser')
+    .option('--allow-privileged-role', 'no longer needed: a privileged login only warns. Kept so existing scripts still work');
 }
 /** Options for reading a result: on scan and show. */
 function reading(c: Command): Command {
   return c
     .option('-v, --verbose', 'also list every check that passed, was skipped or did not apply')
     .option('--md', 'print the report as Markdown on stdout')
+    .option('--brief', 'with --md: findings only, without evidence, fix SQL, the check list or data tables (for run summaries others can read)')
     .addOption(new Option('--fail-on <severity>', 'exit 1 when a finding of this severity or worse exists').choices(SEVERITIES));
 }
 
 /** Commander's camelCase options, as the kebab-case keys the command bodies read. Negatable pairs become their own keys. */
 function toOptions(o: Record<string, unknown>): Record<string, string | boolean> {
-  const names: Record<string, string> = { dbname: 'database', failOn: 'fail-on', includeQueryText: 'include-query-text', allowPrivilegedRole: 'allow-privileged-role' };
+  const names: Record<string, string> = { dbname: 'database', failOn: 'fail-on', includeQueryText: 'include-query-text', omitQueryText: 'omit-query-text', allowPrivilegedRole: 'allow-privileged-role', requireReaderRole: 'require-reader-role' };
   const out: Record<string, string | boolean> = {};
   for (const [k, v] of Object.entries(o)) {
     if (v === undefined) continue;
@@ -76,7 +78,7 @@ export function buildProgram(version: string, record: (p: Parsed) => void, quiet
     .version(version, '-V, --version', 'print the version')
     .helpOption('--help', 'show help')
     .helpCommand(false)
-    .option('-o, --out <file>', 'where to save the result; an existing file is never overwritten')
+    .option('-o, --out <file>', 'where to save the result (default: ~/Downloads/checkup); an existing file is never overwritten')
     .option('--json', 'the result as JSON on stdout; messages stay on stderr')
     .option('--no-color', 'plain text (NO_COLOR=1 does the same)')
     .option('--no-input', 'never prompt; for scripts and CI')
@@ -90,7 +92,8 @@ export function buildProgram(version: string, record: (p: Parsed) => void, quiet
 
   reading(connection(program.command('scan', { isDefault: true })
     .description('run the checkup and save the statistics to a file (the default)')))
-    .option('--include-query-text', 'keep SQL text in the file, with literals masked')
+    .option('--omit-query-text', 'leave SQL text out of the file (the report then cannot show which query is slow)')
+    .addOption(new Option('--include-query-text', 'no longer needed: SQL text with literals masked is kept by default').hideHelp())
     .option('--upload', 'upload the saved file afterwards, for a shareable report')
     .option('--send <code>', 'upload for the page that is waiting, with the one-time code shown on pgcheckup.com/scan')
     .addOption(new Option('--no-upload').hideHelp())
@@ -104,7 +107,7 @@ export function buildProgram(version: string, record: (p: Parsed) => void, quiet
     .action((file: string, _o, cmd: Command) => done('show', [file], cmd));
   connection(program.command('doctor').description('say how pg-checkup would connect and what the login can do, then stop'))
     .action((conn: string | undefined, _o, cmd: Command) => done('doctor', conn ? [conn] : [], cmd));
-  program.command('role').description('print SQL that creates a statistics-only login').action((_o, cmd: Command) => done('role', [], cmd));
+  program.command('role').description('print SQL that creates a read-only login').action((_o, cmd: Command) => done('role', [], cmd));
   program.command('sql').description('print every query the checkup runs, in order')
     .addOption(new Option('--provider <provider>', 'the queries as run for this provider').choices(PROVIDERS))
     .action((_o, cmd: Command) => done('sql', [], cmd));
@@ -131,6 +134,10 @@ export function buildProgram(version: string, record: (p: Parsed) => void, quiet
     .option('--label <label>', 'name for the window, e.g. before-release-42')
     .option('--representative', 'attest that this is normal traffic with warm caches')
     .action((conn: string | undefined, _o, cmd: Command) => done('observe', conn ? [conn] : [], cmd));
+  connection(program.command('live').description('watch what the database is doing now: running queries, blocked sessions, vacuum and index progress'))
+    .option('--interval <seconds>', 'how often to refresh', integer(1, 60), '2')
+    .option('--once', 'print one screen and stop')
+    .action((conn: string | undefined, _o, cmd: Command) => done('live', conn ? [conn] : [], cmd));
   return program;
 }
 

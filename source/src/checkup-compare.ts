@@ -25,10 +25,24 @@ export interface CheckupComparison {
   worse: Slim[];
   numbers: NumberRow[];
   tables: TableRow[];
+  /** Tables created or dropped between the two checkups, and the ones that grew most. */
+  tableChanges: TableChanges;
+  /** Dead rows summed over every table the view listed. */
+  deadRows: DeadRows;
   /** A new or worsened warning or critical finding. */
   regression: boolean;
   limits: string[];
 }
+export interface TableChange { table: string; bytes: number | null; rows: number | null }
+export interface TableGrowth { table: string; before: number; after: number; rowsBefore: number | null; rowsAfter: number | null }
+export interface TableChanges {
+  /** Tables present only in the later checkup, and only in the earlier one. Null when either list was cut off at its limit, so absence proves nothing. */
+  added: TableChange[] | null; removed: TableChange[] | null;
+  /** Tables in both whose total size moved the most, largest absolute change first. */
+  grew: TableGrowth[];
+  countBefore: number | null; countAfter: number | null;
+}
+export interface DeadRows { before: number | null; after: number | null; tablesBefore: number | null; tablesAfter: number | null; complete: boolean }
 export interface Checkup { bundle: Bundle; findings: Finding[]; checks: CheckResult[]; vitals: Vital[] }
 
 const SEV: Severity[] = ["critical", "warning", "info"];
@@ -55,6 +69,29 @@ function unavailableOrCapped(b: Bundle): boolean {
   return !d || Boolean(d.error || d.note || d.capped);
 }
 
+const SIZE_LIMIT = 50;
+function tableChanges(a: Bundle, b: Bundle): TableChanges {
+  const read = (x: Bundle) => { const d = x.datasets.find((d) => d.id === "t_size"); return d && !d.error && d.rows ? d.rows.filter((r) => r.managed !== true) : null; };
+  const ra = read(a), rb = read(b);
+  const ma = new Map((ra ?? []).map((r) => [String(r.table), r])), mb = new Map((rb ?? []).map((r) => [String(r.table), r]));
+  const item = (r: Record<string, unknown>): TableChange => ({ table: String(r.table), bytes: num(r.total_bytes), rows: num(r.live_rows) });
+  const full = Boolean(ra && rb && ra.length < SIZE_LIMIT && rb.length < SIZE_LIMIT);
+  const grew: TableGrowth[] = [];
+  for (const [t, y] of mb) { const x = ma.get(t); const xb = x ? num(x.total_bytes) : null, yb = num(y.total_bytes); if (x && xb !== null && yb !== null && yb !== xb) grew.push({ table: t, before: xb, after: yb, rowsBefore: num(x.live_rows), rowsAfter: num(y.live_rows) }); }
+  grew.sort((p, q) => Math.abs(q.after - q.before) - Math.abs(p.after - p.before));
+  return {
+    added: full ? [...mb].filter(([t]) => !ma.has(t)).map(([, r]) => item(r)) : null,
+    removed: full ? [...ma].filter(([t]) => !mb.has(t)).map(([, r]) => item(r)) : null,
+    grew: grew.slice(0, 5), countBefore: ra && ra.length < SIZE_LIMIT ? ra.length : null, countAfter: rb && rb.length < SIZE_LIMIT ? rb.length : null,
+  };
+}
+function deadTotals(a: Bundle, b: Bundle): DeadRows {
+  const sum = (x: Bundle) => (unavailableOrCapped(x) ? null : rows(x, "v_dead").reduce((n, r) => n + (num(r.dead_rows) ?? 0), 0));
+  const cnt = (x: Bundle) => (unavailableOrCapped(x) ? null : rows(x, "v_dead").length);
+  const before = sum(a), after = sum(b);
+  return { before, after, tablesBefore: cnt(a), tablesAfter: cnt(b), complete: before !== null && after !== null };
+}
+
 export function compareCheckups(a: Checkup, b: Checkup): CheckupComparison {
   const was = new Map(a.findings.map((f) => [f.id, f])), now = new Map(b.findings.map((f) => [f.id, f]));
   const passed = new Set(b.checks.filter((c) => c.status === "passed").map((c) => c.id));
@@ -74,6 +111,7 @@ export function compareCheckups(a: Checkup, b: Checkup): CheckupComparison {
   const named = new Set<string>();
   for (const f of [...a.findings, ...b.findings]) for (const e of Array.isArray(f.evidence) ? f.evidence : f.evidence ? [f.evidence] : []) if (typeof e.table === "string") named.add(e.table);
   // The dead-row view lists tables with dead rows, most first, capped. A table missing from an uncapped list has none.
+  for (const r of rows(b.bundle, "v_dead").slice(0, 3)) named.add(String(r.table));
   const deadB = new Map(rows(a.bundle, "v_dead").map((r) => [String(r.table), r])), deadA = new Map(rows(b.bundle, "v_dead").map((r) => [String(r.table), r]));
   const cappedB = unavailableOrCapped(a.bundle), cappedA = unavailableOrCapped(b.bundle);
   const dead = (m: Map<string, Record<string, unknown>>, capped: boolean, t: string, key: string) => (m.has(t) ? num(m.get(t)![key]) : capped ? null : 0);
@@ -95,7 +133,7 @@ export function compareCheckups(a: Checkup, b: Checkup): CheckupComparison {
     before: { collectedAt: a.bundle.collectedAt, server: a.bundle.server.version.split(" on ")[0].split(",")[0] },
     after: { collectedAt: b.bundle.collectedAt, server: b.bundle.server.version.split(" on ")[0].split(",")[0] },
     hoursBetween: hours(Date.parse(b.bundle.collectedAt) - Date.parse(a.bundle.collectedAt)),
-    windowHours: wh, statsReset, fixed, new: added, open, unknown, worse, numbers, tables,
+    windowHours: wh, statsReset, fixed, new: added, open, unknown, worse, numbers, tables, tableChanges: tableChanges(a.bundle, b.bundle), deadRows: deadTotals(a.bundle, b.bundle),
     regression: [...added, ...worse].some((f) => f.severity !== "info"), limits,
   };
 }
@@ -135,6 +173,14 @@ export function checkupComparisonText(c: CheckupComparison): string {
     const dir = changed ? (n.after! < n.before! ? "lower" : "higher") : "";
     const verdict = changed && n.better ? (dir === n.better ? "better" : "worse") : dir;
     line(n.label.slice(0, w - 1), fmtN(n.before, n.kind), fmtN(n.after, n.kind), verdict);
+  }
+  const tc = c.tableChanges;
+  if (c.deadRows.complete) L.push("", `Dead rows in total: ${fmtN(c.deadRows.before)} before, ${fmtN(c.deadRows.after)} after (${c.deadRows.tablesAfter} tables with dead rows).`);
+  if (tc.added?.length || tc.removed?.length || tc.grew.length) {
+    L.push("", "TABLES");
+    for (const t of tc.added ?? []) L.push(`+ ${t.table}  new, ${fmtN(t.bytes, "bytes")}, ${fmtN(t.rows)} rows`);
+    for (const t of tc.removed ?? []) L.push(`- ${t.table}  dropped`);
+    for (const t of tc.grew) L.push(`· ${t.table}  ${fmtN(t.before, "bytes")} to ${fmtN(t.after, "bytes")}`);
   }
   L.push("");
   for (const l of c.limits) L.push(l);

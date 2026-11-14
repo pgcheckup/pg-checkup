@@ -26,12 +26,24 @@ export const ut = (c: Ctx, schemaCol: string, tableCol: string) => userTableSql(
  * database and say nothing about the application, so the query datasets leave them out.
  */
 export const TOOLING_SQL = String.raw`(pg_catalog\.|information_schema\.|\mpg_(timezone_names|available_extensions|extension|namespace|class|proc|policy|policies|type|attribute|attrdef|constraint|index|indexes|roles|authid|auth_members|database|settings|stat_|statio_|description|depend|trigger|rewrite|enum|inherits|tables|views|sequences|locks|replication_slots)\M)`;
+/**
+ * Statements that every client and pooler sends to set up or close a session, plus connection-test probes. They are
+ * called constantly, take no time, and say nothing about the application: SET statement_timeout, SHOW, BEGIN, COMMIT,
+ * LISTEN, DEALLOCATE, `select 1`, `select version()`, a driver's `select current_setting($1)`, and the Supabase
+ * dashboard's `-- source: dashboard` queries.
+ */
+export const SESSION_SQL = String.raw`(^\s*(set|reset|show|begin|start|commit|end|rollback|savepoint|release|listen|unlisten|notify|deallocate|discard|prepare|close)\M|^\s*select\s+(1|version\(\)|current_setting\(\$[0-9]+\).*|pg_is_in_recovery\(\))[\x3b\s]*$|^\s*select\s+current_setting\(\$[0-9]+\)|-- source: dashboard)`;
+/** Every table outside the system schemas, including the ones the hosting provider manages. Pair with `mg` to mark which is which. */
+export const ua = (c: Ctx, col: string) => userSchemaSql({ ...c.profile, managedSchemas: [] }, col);
+/** True for a table in a schema the hosting provider manages (Supabase auth, storage, realtime...). */
+export const mg = (c: Ctx, col: string) => (c.profile.managedSchemas.length ? `(${col} in (${c.profile.managedSchemas.map((s) => `'${s}'`).join(",")}))` : "false");
+export const MANAGED_COL = (): Column => C("managed", "Provider's table", "bool");
 export const inDb = "(select oid from pg_database where datname = current_database())";
 /** An extension's view or function, schema-qualified when the schema is known: `"extensions".pg_stat_statements`. */
 export const extq = (c: Ctx, name: string, ext = name) => { const s = c.facts?.extSchemas?.[ext]; return s ? `"${s.replace(/"/g, '""')}".${name}` : name; };
 /** pg_stat_statements rows for this database, excluding provider-internal roles and ourselves. */
 export const pgss = (c: Ctx) => `from ${extq(c, "pg_stat_statements")} s join pg_roles r on r.oid = s.userid
-  where s.dbid = ${inDb} and not ${c.profile.managedRoleSql("r.rolname")} and s.query !~* '${TOOLING_SQL}' and s.query not like '%/* pg-checkup */%'`;
+  where s.dbid = ${inDb} and not ${c.profile.managedRoleSql("r.rolname")} and s.query !~* '${TOOLING_SQL}' and s.query !~* '${SESSION_SQL}' and s.query not like '%/* pg-checkup */%'`;
 /** Setting names whose values may hold credentials (connection strings, keys, tokens, commands that embed them). */
 export const SECRET_NAME = String.raw`(pass|secret|token|conninfo|credential|api_?key|private|_command$|(^|[._])key($|[._]))`;
 /** A settings value, hidden when the setting's name suggests it may be secret. */
