@@ -122,7 +122,9 @@ async function connection() {
   }
   if (!r) throw new UsageError(`no database given.\n\n${USAGE}\n\nAlso read: DATABASE_URL in ./.env or ./.env.local.${await localHints()}\nRun pg-checkup --help for everything else.`);
   say(`Read-only: runs SELECTs on pg_catalog and pg_stat views only; never writes, reads no table rows, sends nothing anywhere.`);
-  say(`Connecting with ${source}: ${redactUrl(r.url)}`);
+  // CI logs are often public and only exact secret values are masked there, so the host and login stay out of them.
+  const inCi = Boolean(process.env.CI || process.env.GITHUB_ACTIONS);
+  say(inCi ? `Connecting with ${source}` : `Connecting with ${source}: ${redactUrl(r.url)}`);
   let full = r.url;
   if (r.structured && r.parts) {
     const wantPrompt = flag('password') || (r.needsPassword && canPrompt);

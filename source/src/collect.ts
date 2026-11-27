@@ -13,7 +13,7 @@ import { fingerprint } from "./fingerprint.js";
 
 /** Tag on every scanner statement so it can be excluded from the customer's query statistics. */
 export const TAG = "/* pg-checkup */";
-export const COLLECTOR_VERSION = "0.3.2";
+export const COLLECTOR_VERSION = "0.3.3";
 
 const LOCAL = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 /** True for a database on this machine, where the login is the person's own and a read-only session is enough. */

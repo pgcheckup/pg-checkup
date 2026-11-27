@@ -37,7 +37,7 @@ jobs:
 export function githubSummaryWorkflow(every: Every | "manual" = "weekly", failOn?: string, managed = false): string {
   if (failOn && !["info", "warning", "critical"].includes(failOn)) throw new Error("Invalid failure threshold.");
   // Testing before a release is published: PGCHECKUP_COLLECTOR_SPEC=pg-checkup@0.3.1 (or a tarball URL) overrides the pin.
-  const collectorSpec = /^[A-Za-z0-9@._:\/~+-]+$/.test(process.env.PGCHECKUP_COLLECTOR_SPEC ?? "") ? process.env.PGCHECKUP_COLLECTOR_SPEC : "pg-checkup@0.3.2";
+  const collectorSpec = /^[A-Za-z0-9@._:\/~+-]+$/.test(process.env.PGCHECKUP_COLLECTOR_SPEC ?? "") ? process.env.PGCHECKUP_COLLECTOR_SPEC : "pg-checkup@0.3.3";
   const fail = failOn ? ` --fail-on ${failOn}` : "";
   const schedule = every === "manual" ? "# Runs on demand only." : `schedule:\n    - cron: "${CRON[every]}"`;
   return `# Database credentials stay in GitHub secrets. Detailed reports are retained only in private repositories.
