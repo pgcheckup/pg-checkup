@@ -1,0 +1,19 @@
+# A real checkup of the pgcheckup.com demo database (a Supabase project seeded with planted problems),
+# so anyone can open the Actions tab and see what the report looks like in GitHub.
+# The secret is a statistics-only login (pg_monitor); it cannot read table rows.
+name: demo checkup
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  checkup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: pgcheckup/checkup-action@v1
+        with:
+          database-url: ${{ secrets.DEMO_DATABASE_URL }}
